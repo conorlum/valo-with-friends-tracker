@@ -431,9 +431,10 @@ about = "Opening predictability: opener extraction, the shrunk predictor, stored
 tests = [
   "tests/test_openings_extract.py", "tests/test_openings_model.py", "tests/test_openers_rows.py",
   "tests/test_openings_cells.py", "tests/test_predictability_script.py", "tests/test_opener_sweep.py",
+  "tests/test_openings_page.py",
 ]
 guards = [
-  "app/openings/**", "app/services/openers.py", "scripts/predictability.py", "app/models/replay_opener.py",
+  "app/openings/**", "app/services/openings_page.py", "app/services/openers.py", "scripts/predictability.py", "app/models/replay_opener.py",
   "app/services/opener_sweep.py", "alembic/versions/0039_replay_round_openers.py",
 ]
 
