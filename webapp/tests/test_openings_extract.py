@@ -1,0 +1,148 @@
+"""Opener extraction: the pure, per-round functions in app.openings.extract."""
+from app.coach import areas
+from app.openings import extract as ex
+from app.replays import control_format as cf
+from app.replays import format as fmt
+
+HZ = 16
+
+
+def region_of(u, v, z):
+    if u < 1000:
+        return "Attacker Side"
+    if u < 3000:
+        return "A"
+    if u < 5000:
+        return "B"
+    return "Mid"
+
+
+def seg(t0, t1, u, v=500):
+    n = int(round((t1 - t0) * HZ))
+    return fmt.encode_segment(t0, [u] * n, [v] * n, [0] * n)
+
+
+def blob_with(tracks=None, **extra):
+    blob = {"hz": HZ, "players": [{"slot": 0, "agent": "X", "side": "A"}, {"slot": 1, "agent": "Y", "side": "B"},
+                                  {"slot": 2, "agent": "Z", "side": "A"}],
+            "tracks": {str(k): v for k, v in (tracks or {}).items()}, "alive": {}, "kills": [], "util": []}
+    blob.update(extra)
+    return blob
+
+
+def opener_of(segments):
+    blob = blob_with({0: segments})
+    return ex.opener(ex.positions(blob, 0), region_of)
+
+
+def test_opener_after_spawn():
+    assert opener_of([seg(0, 3, 100), seg(3, 10, 2000)]) == ("A", 3.0)
+
+
+def test_before_barrier_drop_ignored():
+    assert opener_of([seg(-2, 0, 4000), seg(0.5, 6, 2000)])[0] == "A"
+
+
+def test_flicker_dropped():
+    assert opener_of([seg(0, 2, 100), seg(2, 2.5, 2000), seg(2.5, 7.5, 6000)])[0] == "Mid"
+
+
+def test_sub_second_runs_dropped_before_choosing():
+    segs = [seg(0, 0.5, 2000), seg(0.5, 1.5, 100), seg(1.5, 2.25, 2000), seg(2.25, 3.5, 100), seg(3.5, 5.5, 4000)]
+    assert opener_of(segs)[0] == "B"
+
+
+def test_never_leaves_spawn_and_empty_and_late():
+    assert opener_of([seg(0, 40, 100)]) == ("Spawn", None)
+    assert ex.opener([], region_of) == (None, None)
+    assert opener_of([seg(0, 41, 100), seg(41, 45, 2000)]) == ("Spawn", None)
+
+
+def test_none_region_breaks_no_run():
+    def lookup(u, v, z):
+        return None if u == 7000 else region_of(u, v, z)
+    samples = [(0.0, 2000, 0, None), (0.25, 2000, 0, None), (0.5, 7000, 0, None), (0.75, 2000, 0, None),
+               (1.0, 2000, 0, None)]
+    assert ex.opener(samples, lookup) == ("A", 0.0)
+
+
+def test_own_contact():
+    def b(**kw):
+        return blob_with(**kw)
+    dmg = {"k": "damage", "by": 1, "target": 0, "t": 7.2}
+    assert ex.own_contact(b(util=[dmg]), 0) == (7.2, "damage")
+    kill = {"t": 5.0, "killer": 0, "victim": 1}
+    assert ex.own_contact(b(util=[{**dmg, "t": 6.0}], kills=[kill]), 0) == (5.0, "kill")
+    assert ex.own_contact(b(alive={"0": [[0, 12.0, "kill"]]}), 0) == (12.0, "death")
+    assert ex.own_contact(b(alive={"0": [[0, 8.0, "left"]]}), 0) == (40.0, "none")
+    assert ex.own_contact(b(util=[{**dmg, "by": 2, "target": 0}]), 0) == (40.0, "none")  # teammate
+    assert ex.own_contact(b(util=[{**dmg, "by": 0, "target": 0}]), 0) == (40.0, "none")  # self
+    assert ex.own_contact(b(util=[{**dmg, "t": 55.0}]), 0) == (40.0, "none")
+    assert ex.own_contact(b(util=[{**dmg, "t": -3.0}]), 0) == (40.0, "none")
+
+
+def test_first_duel():
+    both = blob_with(kills=[{"t": 20, "killer": 0, "victim": 1}, {"t": 30, "killer": 1, "victim": 0}])
+    assert ex.first_duel(both, 0) == "kill"
+    assert ex.first_duel(blob_with(kills=[{"t": 5, "killer": 1, "victim": 0}]), 0) == "death"
+    assert ex.first_duel(blob_with(kills=[{"t": 5, "killer": 0, "victim": 0}]), 0) == "death"
+    assert ex.first_duel(blob_with(), 0) is None
+
+
+def test_util_casts():
+    blob = blob_with(util=[
+        {"k": "ability", "by": 0, "t": 3.0, "kind": "Smoke"},
+        {"k": "flash", "by": 0, "t": 3.2},
+        {"k": "ability", "by": 0, "t": 4.0, "kind": "Bomb"},
+        {"k": "ability", "by": 0, "t": 9.0, "kind": "Wall"},
+        {"k": "ability", "by": 1, "t": 3.0, "kind": "Smoke"},
+    ])
+    assert ex.util_casts(blob, 0, 8.0) == 1
+    assert ex.util_casts(blob, 0, 10.0) == 2
+
+
+def test_control_margin():
+    r0 = cf.encode_totals([[(0, 160)], [], [], [], [], [], [], []])
+    r1 = cf.encode_totals([[], [], [], [(1, 80)], [], [], [], []])
+    summary = {"cells": 2, "group_side": {"A": "attack", "B": "defend"},
+               "sections": [{"key": "r0", "seconds": 10.0, "totals": r0}, {"key": "r1", "seconds": 10.0, "totals": r1}]}
+    assert ex.control_margin(summary, "A") == 0.125
+    assert ex.control_margin(summary, "B") == -0.125
+    summary["sections"] = summary["sections"][:1]
+    assert ex.control_margin(summary, "A") is None
+
+
+def test_region_lookup(monkeypatch):
+    table = {"Ascent": [{"name": "Tree", "super": "Mid", "u": 100, "v": 100},
+                        {"name": "Hall", "super": "A", "u": 9000, "v": 9000}]}
+    monkeypatch.setattr(areas, "area_at", lambda *a, **k: None)
+    look = ex.region_lookup("Ascent_99_1", "Ascent", {}, table)
+    assert look(150, 150, None) == "Mid"
+    assert look(8900, 9000, 5) == "A"
+    assert ex.region_lookup("Nowhere", "Nowhere", {}, table)(1, 1, None) is None
+
+
+def test_region_lookup_prefers_asset_key_and_memoises(monkeypatch):
+    table = {"Ascent": [{"name": "T", "super": "Mid", "u": 0, "v": 0}],
+             "Ascent_13_1": [{"name": "H", "super": "B", "u": 0, "v": 0}]}
+    calls = []
+
+    def fake(key, u, v, z, table=None, **kw):
+        calls.append(key)
+        return {"super": "P"}
+    monkeypatch.setattr(areas, "area_at", fake)
+    look = ex.region_lookup("Ascent_13_1", "Ascent", {}, table)
+    assert look(10, 10, 55) == "P" and look(11, 11, 52) == "P"
+    assert calls == ["Ascent_13_1"]
+
+
+def test_round_openers():
+    blob = blob_with({0: [seg(0, 3, 100), seg(3, 10, 2000)], 1: [seg(0, 10, 100)]},
+                     kills=[{"t": 6.0, "killer": 0, "victim": 1}],
+                     util=[{"k": "flash", "by": 0, "t": 4.0}])
+    out = ex.round_openers(blob, region_of)
+    assert set(out) == {0, 1, 2}
+    assert out[0] == {"opener": "A", "entered_at": 3.0, "contact_t": 6.0, "contact_kind": "kill",
+                      "first_duel": "kill", "util_casts": 1}
+    assert out[1]["opener"] == "Spawn" and out[1]["contact_kind"] == "kill"
+    assert out[2]["opener"] is None

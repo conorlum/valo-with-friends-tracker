@@ -426,6 +426,11 @@ guards = [
   "app/static/data/**/*.chokes.json",
 ]
 
+[openings]
+about = "Opening predictability: opener extraction, the shrunk predictor, stored openers, the sweep and the Openings sections."
+tests = ["tests/test_openings_extract.py"]
+guards = ["app/openings/**"]
+
 # ---------------------------------------------------------------------------------------------------- The tests themselves
 
 [clutch-research]
