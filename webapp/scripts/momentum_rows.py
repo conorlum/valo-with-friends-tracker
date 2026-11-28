@@ -13,10 +13,12 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from app.models.match import Team
 from app.scoring.impact import econ_tier_name
 from app.services import state_replay as sr
+from app.services.sessions import SessionMatchPlayer, group_matches_into_sessions
 
 QUICK_DOUBLE_S = 2.0
 _EPS = 1e-9
@@ -309,3 +311,229 @@ def windows(event_set, rounds_by_mp, K: int, placebo: bool = False) -> WindowRes
         window_rows[mp] = [rounds[n] for n in sorted(outcome)]
         comparison_rows[mp] = [rounds[n] for n in sorted(comparison)]
     return WindowResult(window_rows, comparison_rows, dropped)
+
+
+# ------------------------------------------------------------------------------------------------ exploratory conditions
+
+LOCAL_TZ = ZoneInfo("America/Los_Angeles")  # the site's DISPLAY_TZ (app.templates, never imported here)
+PISTOL_ROUNDS = (1, 13)
+STREAK_LENGTH = 3
+COMEBACK_DEFICIT = 4
+COMEBACK_WITHIN = 1
+KILL_LEAD = 3
+MIN_SQUAD_MATCHES = 20
+SESSION_CAP = 4  # session match number 4 stands for "4+"
+
+AFTER_ROUND_NAMES = ("clutch_won", "team_ace", "pistol_won", "pistol_lost")
+ENTERING_NAMES = ("previous_round_won", "win_streak", "loss_streak", "comeback", "full_buy_after_save",
+                  "kills_ahead", "kills_behind")
+MATCH_LEVEL_NAMES = ("session", "time_of_day", "agent", "map", "first_half", "squad")
+
+_PRIOR = "no placebo: defined by the prior rounds"
+_MATCH = "no placebo: match-level"
+# Conditions that have no placebo, with the reason. Only full buy after a save has one (the round before).
+NO_PLACEBO = {
+    "previous_round_won": _PRIOR, "win_streak": _PRIOR, "loss_streak": _PRIOR, "comeback": _PRIOR,
+    "kills_ahead": _PRIOR, "kills_behind": _PRIOR, "first_half": _PRIOR,
+    "session": _MATCH, "time_of_day": _MATCH, "agent": _MATCH, "map": _MATCH, "squad": _MATCH,
+}
+
+
+def _team_of(match: MatchData) -> dict:
+    return {mp: 1 for mp in match.team1_mps} | {mp: 2 for mp in match.team2_mps}
+
+
+def _round_winners(match: MatchData) -> dict:
+    """{round_number: 1 | 2 | None} from every round's outcome, accepted or not."""
+    out = {}
+    for rd in match.rounds:
+        w = sr._winner_team(rd.outcome)
+        out[rd.round_number] = 1 if w == Team.TEAM_1 else 2 if w == Team.TEAM_2 else None
+    return out
+
+
+def after_round_events(player_rounds, match: MatchData) -> dict:
+    """{name: {(match_player_id, round_number)}}: clutch won, team ace, pistol won, pistol lost.
+
+    Only player-rounds given (accepted rounds). Clutch: the player was their team's last alive against at
+    least one enemy and the team won. Team ace: one teammate killed all of the enemy team; every teammate
+    gets the event."""
+    team_of = _team_of(match)
+    present = {(r.match_player_id, r.round_number) for r in player_rounds}
+    present_rounds = {n for _, n in present}
+    winners = _round_winners(match)
+    out = {name: set() for name in AFTER_ROUND_NAMES}
+
+    for rd in match.rounds:
+        n = rd.round_number
+        if n not in present_rounds:
+            continue
+        winner = winners.get(n)
+        alive = {1: set(match.team1_mps), 2: set(match.team2_mps)}
+        victims_of: dict[int, set] = defaultdict(set)
+        clutchers: set = set()
+        for _id, killer, victim, _t in sorted(rd.kill_events, key=lambda k: (k[3], k[0])):
+            if victim not in team_of:
+                continue
+            alive[team_of[victim]].discard(victim)
+            if (killer is not None and killer != victim and killer in team_of
+                    and team_of[killer] != team_of[victim]):
+                victims_of[killer].add(victim)
+            for t in (1, 2):
+                if len(alive[t]) == 1 and len(alive[3 - t]) >= 1:
+                    clutchers.add(next(iter(alive[t])))
+        if winner is not None:
+            for mp in clutchers:
+                if team_of[mp] == winner and (mp, n) in present:
+                    out["clutch_won"].add((mp, n))
+            for killer, victims in victims_of.items():
+                enemy = set(match.team2_mps if team_of[killer] == 1 else match.team1_mps)
+                if enemy and victims >= enemy:
+                    for mp in (match.team1_mps if team_of[killer] == 1 else match.team2_mps):
+                        if (mp, n) in present:
+                            out["team_ace"].add((mp, n))
+        if n in PISTOL_ROUNDS and winner is not None:
+            for mp, t in team_of.items():
+                if (mp, n) in present:
+                    out["pistol_won" if t == winner else "pistol_lost"].add((mp, n))
+    return out
+
+
+def entering_states(player_rounds, match: MatchData) -> dict:
+    """{name: {(match_player_id, round_number): bool}}; True = outcome round (in that state entering it),
+    False = comparison round, absent = neither. K = 1 only; the state is known at the buy phase."""
+    winners = _round_winners(match)
+    by_mp = group_by_match_player(player_rounds)
+    out = {name: {} for name in ENTERING_NAMES}
+
+    # score before each round, from every round's outcome
+    score_before: dict[int, tuple[int, int]] = {}
+    s1 = s2 = 0
+    for n in sorted(winners):
+        score_before[n] = (s1, s2)
+        if winners[n] == 1:
+            s1 += 1
+        elif winners[n] == 2:
+            s2 += 1
+
+    def streak_entering(team: int, n: int, want_win: bool) -> bool:
+        for m in range(n - STREAK_LENGTH, n):
+            w = winners.get(m)
+            if w is None or (w == team) != want_win:
+                return False
+        return True
+
+    for mp, rounds in by_mp.items():
+        team = rounds[next(iter(rounds))].team
+        kd = 0
+        diff_before: dict[int, int] = {}
+        for n in sorted(rounds):
+            diff_before[n] = kd
+            kd += rounds[n].kills - rounds[n].deaths
+
+        for n in sorted(rounds):
+            row = rounds[n]
+            key = (mp, n)
+            prev = winners.get(n - 1)
+            if n > 1 and prev is not None:
+                out["previous_round_won"][key] = prev == team
+            out["win_streak"][key] = streak_entering(team, n, True)
+            out["loss_streak"][key] = streak_entering(team, n, False)
+
+            b = score_before.get(n)
+            if b is not None:
+                mine, theirs = (b[0], b[1]) if team == 1 else (b[1], b[0])
+                was_behind = any(
+                    (sb[0] - sb[1] if team == 1 else sb[1] - sb[0]) <= -COMEBACK_DEFICIT
+                    for m, sb in score_before.items() if m < n
+                )
+                out["comeback"][key] = was_behind and abs(mine - theirs) <= COMEBACK_WITHIN
+
+            if row.econ_tier == "FULL_BUY":
+                before = rounds.get(n - 1)
+                out["full_buy_after_save"][key] = bool(before and before.econ_tier in ("SAVE", "ECO"))
+
+            lead = diff_before[n]
+            out["kills_ahead"][key] = lead >= KILL_LEAD if (lead >= KILL_LEAD or -2 <= lead <= 2) else None
+            out["kills_behind"][key] = lead <= -KILL_LEAD if (lead <= -KILL_LEAD or -2 <= lead <= 2) else None
+    for name in out:
+        out[name] = {k: v for k, v in out[name].items() if v is not None}
+    return out
+
+
+def entering_placebo(player_rounds, match: MatchData) -> dict:
+    """Placebo for full buy after a save only: the round before each outcome round is the placebo outcome,
+    against the same FULL_BUY-only comparison set. {name: {(mp, round): bool}}; the others have none
+    (see NO_PLACEBO)."""
+    real = entering_states(player_rounds, match)["full_buy_after_save"]
+    rows = {(r.match_player_id, r.round_number) for r in player_rounds}
+    out = {}
+    for (mp, n), is_outcome in real.items():
+        if is_outcome:
+            if (mp, n - 1) in rows:
+                out[(mp, n - 1)] = True
+        else:
+            out[(mp, n)] = False
+    return {"full_buy_after_save": out}
+
+
+class _SessionShim:
+    def __init__(self, match: MatchData):
+        self.id = match.match_id
+        self.played_at = match.played_at
+        self.team1_rounds_won = match.team1_rounds_won
+        self.team2_rounds_won = match.team2_rounds_won
+
+
+def _time_of_day(played_at: datetime) -> str:
+    h = played_at.astimezone(LOCAL_TZ).hour
+    if h < 6:
+        return "00-06"
+    if h < 12:
+        return "06-12"
+    if h < 18:
+        return "12-18"
+    return "18-24"
+
+
+def match_conditions(matches, player_id: int) -> dict:
+    """{name: {match_id: level}} for one player over their own matches. Session number 4 means 4+; time of
+    day uses LOCAL_TZ; a null played_at gets no session or time-of-day level; squads seen in fewer than
+    MIN_SQUAD_MATCHES of the player's matches are "other"."""
+    out = {name: {} for name in MATCH_LEVEL_NAMES}
+    mine = []  # (match, team, mp)
+    for m in matches:
+        team_of = _team_of(m)
+        mp = next((x for x, pid in m.player_id.items() if pid == player_id and x in team_of), None)
+        if mp is not None:
+            mine.append((m, team_of[mp], mp))
+
+    shims = [_SessionShim(m) for m, _, _ in mine]
+    rosters = {
+        m.match_id: [SessionMatchPlayer(player_id, f"team-{team}", display_name="")]
+        for m, team, _ in mine
+    }
+    for session in group_matches_into_sessions(shims, rosters, overlap_threshold=1):
+        for i, sm in enumerate(session.matches):
+            out["session"][sm.id] = min(i + 1, SESSION_CAP)
+
+    squads = {}
+    for m, team, mp in mine:
+        mps = m.team1_mps if team == 1 else m.team2_mps
+        squads[m.match_id] = tuple(sorted(m.player_id[x] for x in mps if m.is_friend.get(m.player_id[x], False)))
+    squad_counts = Counter(squads.values())
+
+    for m, team, mp in mine:
+        mid = m.match_id
+        if m.played_at is not None:
+            out["time_of_day"][mid] = _time_of_day(m.played_at)
+        else:
+            out["session"].pop(mid, None)
+        out["agent"][mid] = m.agent.get(mp)
+        out["map"][mid] = m.map_name
+        first = [w for n, w in _round_winners(m).items() if n <= 12]
+        mine_w, theirs_w = first.count(team), first.count(3 - team)
+        out["first_half"][mid] = "won" if mine_w > theirs_w else "lost" if mine_w < theirs_w else "drew"
+        sq = squads[mid]
+        out["squad"][mid] = sq if squad_counts[sq] >= MIN_SQUAD_MATCHES else "other"
+    return out
