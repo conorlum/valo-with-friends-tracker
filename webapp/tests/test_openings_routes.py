@@ -135,8 +135,7 @@ def test_squad_fragment_content_and_circle_ids(site, seen):
     assert "A main" in html and "40" in html and "mid" in html and "B main" in html
     assert "never shown 4th" not in html
     assert "Called right 62%" in html
-    assert "Ahead on map control in the first 20 s in 45% of rounds" in html
-    assert "win % ahead 70%" in html and "vs behind 40%" in html
+    assert "Ahead on map control" not in html and "data-control" not in html
     assert "Not enough rounds yet (30 from 4 matches)" in html
 
 
@@ -157,13 +156,13 @@ def test_a_missing_ci_still_renders(site, seen, monkeypatch):
     person["b_lo"] = person["b_hi"] = None
     team = _team_eligible()
     team["b_lo"] = team["b_hi"] = None
-    team["ahead"] = {**team["ahead"], "lo": None}
     monkeypatch.setattr(openings_page, "person_payload", lambda db, ids: {"cells": [person]})
     monkeypatch.setattr(openings_page, "team_payload", lambda db, v, c: {"cells": [team]})
     html = _body(_player_fragment(main, db=site))
     assert "Called right 61%" in html and "95% CI 50" not in html
     html = _body(squad_router.squad_openings_fragment(_request(main, "/squad/openings"), db=site))
-    assert "Called right 62%" in html and "win % ahead 70% (n=30)" in html
+    assert "Called right 62%" in html and "95% CI" not in html
+    assert "Ahead on map control" not in html and "data-control" not in html
 
 
 def test_example_links_use_the_replay_round_format(site, seen):
