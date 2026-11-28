@@ -1,0 +1,155 @@
+# What makes players play better? (momentum research): pre-declared analysis
+
+Written 2026-11-26, before any measurement. Code: `webapp/scripts/momentum_rows.py` (rows, events, windows),
+`momentum_stats.py` (statistics), `momentum_research.py` (export and report). The report is local, written to a
+path outside the repo, and never committed.
+
+## Goal
+
+Find out, with pre-declared methods, whether a multikill or the round's first kill is followed by better play in
+the next rounds, once good-day/weak-lobby, economy, side and regression to the mean are controlled for. The
+owner reads a local findings report (every condition with effect, CI, n, placebo) and decides from it whether a
+player-page section is built (a follow-up card, not this build).
+
+Done when: this spec is committed; the research code and its tests are committed and pass the offline lane; the
+report has been produced from the live database (read-only) to a local, uncommitted path outside the repo, with
+both measures, every condition, the placebo and per-friend estimates.
+
+Out of scope: the player-page section, replay-only measures, any change to Impact scoring, any new table,
+migration, route or background job.
+
+## Decisions
+
+- **D1 Measures.** Two, both reported at full weight; the owner chooses which leads after reading the report.
+  (a) State-adjusted duel win rate: per duel, won (1/0) minus the expected win probability for that duel's state
+  (own team alive, enemy alive, side, spike planted), the expectation fitted cross-fit by match (5 folds; a match
+  is never valued by a fit that saw it). (b) Combined per-round score: the mean of three per-round z-scores (z
+  over all player-rounds): the round's duel residual sum from (a) (0 when no duel), `impact`, and `-death_impact`
+  (smaller death cost is better). Kills per round and first-blood rate are secondary.
+- **D2 Windows.** Rounds r+1..r+K, K = 1, 2, 3; K = 2 is the headline. Windows cross halftime (side is a
+  control); they end only at the match's last round.
+- **D3 Events.** Q1 multikill: the player's round has 3+ kills OR two of the player's enemy kills within 2.0 s of
+  each other (a quick double). The two parts are also reported separately. Q2 first kill: the player makes the
+  round's first kill. 2.0 s is the owner's figure; the real gap distribution has no natural break (same-killer
+  consecutive kill gaps rise to a peak at 1.0 to 1.5 s and fall slowly), so it is kept as given.
+- **D4 Population.** Every player in our matches is used to fit; results are reported for friends only (players
+  in `friendships`): the pooled-over-friends effect plus each friend's own, shrunk toward the pooled one.
+  Strangers are never named or listed.
+- **D5 Scope.** Research only: spec, code, tests, local report. The page (pooled and each friend's own, with n
+  and CI, worded as association) is a follow-up the owner decides on after the report.
+- **D6 Replay-only measures** (saw-first, time to kill) are left for later.
+- **D7 Exploratory conditions.** Every one on the handoff's list is measured and reported, nulls included:
+  previous round won; clutch won; team ace; team win/loss streak; comeback from a deficit; full buy after a save;
+  pistol won/lost; first-half result; session match number; time of day; squad (who of the friends is on the
+  team); agent; map; ahead/behind in kills in the match. Squad results appear only in the local report.
+- **D8 Multiple testing.** Q1 and Q2 x the two measures are the primary family (Holm over 4); exploratory
+  conditions get Benjamini-Hochberg q-values, shown beside raw CIs.
+
+## Rules
+
+- **R1 Within-match comparison.** Each effect compares a player's window rounds after the event with the same
+  player's other rounds of the same match (match-by-player fixed effect / demeaning). The event round itself is
+  never an outcome round, and rounds inside another event's window are not used as comparison rounds.
+- **R2 No leakage.** Controls for an outcome round use only what is known at its buy phase (player's loadout,
+  both teams' loadouts, side, half, round number, score difference before the round); the duel expectation is
+  cross-fit by match. A test plants a future value and checks it changes nothing.
+- **R3 Placebo.** The same model run on rounds r-K..r-1 before the event (the event cannot cause them) is
+  reported next to every effect, with its CI. Full buy after a save uses the round before it. Conditions defined
+  by the rounds before them (previous round won, streaks, comeback, ahead/behind in kills, first-half result)
+  would have a placebo non-zero by construction, and match-level conditions have no before-period: both are
+  marked "no placebo" in the report, with the reason.
+- **R4 Intervals.** Cluster bootstrap by match; every figure carries n (events, outcome rounds, duels, matches).
+- **R5 Units.** Effects are reported as percentage points of duel win rate (D1a) and SD units (D1b).
+- **R6 Shrinkage.** Per-friend estimates are shrunk toward the pooled friends' effect (empirical Bayes on the
+  effect and its bootstrap variance).
+- **R7 Privacy.** Committed code, tests and this spec contain no player names, Riot IDs or match ids; the report
+  is written only to a path outside the repo given on the command line; strangers appear in no output.
+- **R8 Simulation.** A simulated data set with a planted effect recovers it (within its CI); one with none gives
+  a CI covering 0; a planted good-day effect (whole-match lift) gives about 0 under R1 and a non-zero naive
+  career comparison.
+- **R9 Catalog.** New test files and modules go into `webapp/tests/suites.toml` (suite `momentum-research`).
+
+## The method
+
+- **Rows.** One `PlayerRound` per (match_player, round) in the rounds `state_replay.replay_round` accepts:
+  match, round number, player, team, side (attack/defense; round 1 to 12 team 1 attacks, 13 to 24 team 2, from 25
+  the side alternates), half (1, 2, overtime), score for / against before the round, own loadout, own-team and
+  enemy-team loadout sums, own econ tier, kills, deaths, impact, death_impact, duels (list of won 0/1, own
+  alive, enemy alive, side, post_plant), is_friend. Rounds the replay excludes (surrendered, unknown winner,
+  equal-time ambiguity, missing terminal time, revive conflicts) give no rows and are counted by reason; a
+  player-round with no stats row (or no impact row) is dropped and counted.
+- **Events at round r (D3).** `multikill` = kills >= 3 OR a quick double (two of the player's enemy kills <= 2.0
+  s apart, `QUICK_DOUBLE_S = 2.0`); `multikill_3k` and `multikill_quick` are reported separately (quick = has a
+  quick pair and kills < 3). `first_kill` = the player is the killer of the round's first kill event with a
+  killer (an enemy kill). Kills here are enemy kills only: a team kill or self-kill is not a kill.
+- **Windows (D2, R1).** For an event at r and K in {1, 2, 3}: outcome rounds r+1..r+K that exist in the match
+  (crossing halftime). Comparison rounds of that player-match: every round that is neither an event round nor in
+  any event's K-window. Placebo (R3): rounds r-K..r-1 that are not event rounds, compared with the same
+  comparison set. Player-matches with no comparison round or no window round drop out and are counted.
+- **Duel expectation (D1a, R2).** p-hat = logistic on one-hot (own_alive, enemy_alive) pairs (5x5), side,
+  post_plant, side x post_plant, fitted on duels from 4 of 5 match folds (fold = `match_id % 5`) and applied to
+  the 5th. Duel residual = won - p-hat. Post-plant is derived as the plant being down and the kill at or after
+  the plant time.
+- **Measure (a).** Duel-level linear model on residuals within player-match: y = residual, x = window indicator,
+  controls = own loadout/1000, own-team loadout sum/5000, enemy-team loadout sum/5000, side, half dummies, round
+  number, score difference before the round. Fixed effect per player-match by demeaning y, x and every control
+  within the player-match (Frisch-Waugh); effect = OLS coefficient on x times 100 (percentage points).
+- **Measure (b).** Per player-round: duel residual sum (0 without duels), impact, -death_impact, each z-scored
+  over all player-rounds in the data set, averaged. Same within-player-match model at round level; effect in SD
+  units.
+- **Secondary measures (D1).** Kills per round and first-blood rate (the player made the round's first kill),
+  same round-level model, in their own units (kills, percentage points), on the same window and comparison sets.
+  Built-in bias: event rounds are never outcome or comparison rounds, so first-blood rate is not reported for the
+  first_kill event (0 by construction, marked "n/a: defined by the event"), and kills per round after a multikill
+  is biased downward (outcome rounds cannot hold a 3k). The same exclusion applies to the primary measures:
+  dropping event rounds from both sets keeps the comparison unbiased when there is no effect, but shrinks any
+  true effect toward 0 (it never inflates one).
+- **Fast fits (R4).** For within-match designs the fixed effect is per player-match, nested in a match, so:
+  demean once per (condition, K, measure); per match, precompute X'X and X'y (X = window indicators split friend
+  / non-friend, or one indicator per friend, plus controls). One bootstrap draw = the sum of the resampled
+  matches' X'X and X'y (a match drawn twice adds twice), solved with a least-squares solve. Placebo rows are
+  taken out of the comparison rows they would otherwise belong to, so no row is counted twice. Match-level
+  conditions are NOT nested (the player fixed effect spans matches): they get their own bootstrap that resamples
+  match ids and re-demeans by player each draw, with level dummies split friend / non-friend as in D4. Target:
+  the whole live report in under 30 minutes at 1000 draws.
+- **Friends only (D4).** The model is fitted on everyone's rows with the window indicator split in two (friend /
+  non-friend), controls shared; the reported pooled effect is the friend coefficient. Strangers' coefficient is
+  never printed. Per friend: the friend's own window coefficient (an indicator per friend, controls shared), with
+  a bootstrap variance, shrunk toward the pooled friend effect by empirical Bayes: tau^2 = max(0, var(estimates)
+  - mean(variances)), shrunk = pooled + tau^2/(tau^2 + v_i) * (est_i - pooled).
+- **Intervals (R4).** Cluster bootstrap by match, `--draws` (default 1000, tests use 50). The bootstrap returns
+  the draw array; the 95% CI (percentiles), the p-value (2 x the share of draws on the other side of 0, capped
+  at 1) and the variance (for R6) all come from it. Each condition's seed = a fixed base seed + a stable hash of
+  its key (crc32 of "condition|K|measure|friend"), never a shared RNG stream. Holm over the primary family
+  {multikill, first_kill} x {a, b} at K = 2. Benjamini-Hochberg over the exploratory family, fixed here: every
+  exploratory condition x {a, b}, at K = 2 for after-round events and K = 1 for entering-state conditions, each
+  match-level level against its reference level counting once (D8). multikill_3k / multikill_quick, K = 1 and 3,
+  secondary measures and placebos are reported without correction and labelled so.
+- **Exploratory (D7), three kinds.**
+  - *After-round events* (window design, as above; all rare): clutch won (the player was their team's last alive
+    against >= 1 enemy and the team won); team ace (one teammate, the player included, killed all five enemies);
+    pistol won and pistol lost (rounds 1 and 13).
+  - *Entering-state conditions* (the outcome round is the round in that state, K = 1 only; every round of the
+    player-match is either an outcome or a comparison round): previous round won (outcome round r where the team
+    won r-1, compared with rounds after a loss; not the window design, which would drop half of all rounds as
+    events); team win streak >= 3 entering the round; team loss streak >= 3; comeback (the team was behind by >= 4
+    earlier in the match and is now within 1); full buy after a save (own tier FULL_BUY this round and SAVE or ECO
+    the round before; compared only with the player-match's other FULL_BUY rounds); ahead in kills (own kills -
+    deaths so far >= +3) and behind (<= -3), each against -2..+2. Placebo: only full buy after a save has one (the
+    round before it, against the same comparison set); the others are defined by the rounds before them, so a
+    placebo would be non-zero by construction: "no placebo: defined by the prior rounds" (R3).
+  - *Match-level conditions* (within-player, not within-match: outcome = the player's mean residual (a) / mean
+    combined score (b) over the match; fixed effect per player; each level against the player's other matches):
+    session match number (1, 2, 3, 4+; sessions from the player's own matches, gaps <= 6 h), time of day
+    (played_at in America/Los_Angeles, the site's display zone: 06-12, 12-18, 18-24, 00-06; a null played_at gets
+    no session or time-of-day level), agent, map, first-half result (won / drew / lost the first 12, outcome =
+    second-half rounds only), squad (the set of friends on the player's team, each squad with >= 20 of the
+    player's matches; local report only). Match-level conditions have no placebo ("no placebo: match-level";
+    first-half result: "no placebo: defined by the prior rounds"), R3. The report marks the entering-state
+    "ahead/behind in kills" rows with the caveat that within-match demeaning biases them toward a negative effect.
+
+## Reading the result
+
+An effect here is an association within a match: a player's own rounds after the event against their other
+rounds of the same match, with the controls above. It is not a causal claim, and a small or null effect after a
+multikill is a finding, not a failure. Each figure carries its CI and n; the placebo is read beside it.
