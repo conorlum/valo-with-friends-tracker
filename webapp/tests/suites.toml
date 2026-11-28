@@ -428,8 +428,11 @@ guards = [
 
 [openings]
 about = "Opening predictability: opener extraction, the shrunk predictor, stored openers, the sweep and the Openings sections."
-tests = ["tests/test_openings_extract.py", "tests/test_openings_model.py"]
-guards = ["app/openings/**"]
+tests = [
+  "tests/test_openings_extract.py", "tests/test_openings_model.py", "tests/test_openers_rows.py",
+  "tests/test_openings_cells.py", "tests/test_predictability_script.py",
+]
+guards = ["app/openings/**", "app/services/openers.py", "scripts/predictability.py"]
 
 # ---------------------------------------------------------------------------------------------------- The tests themselves
 
