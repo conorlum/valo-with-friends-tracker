@@ -22,3 +22,4 @@ events.ndjson
 movement.ndjson
 manifest.json
 !webapp/tests/fixtures/replay/**
+webapp/.cv_measure/

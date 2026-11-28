@@ -245,7 +245,8 @@ about = "Map control value: kept ground, round records, the values build, the lo
 tests = ["tests/controlvalue/*.py"]
 guards = ["app/models/control_value.py", "alembic/versions/0039_control_value.py", "app/controlvalue/**",
           "app/services/control_value_store.py", "app/services/control_value_sweep.py",
-          "app/routers/control_value.py", "app/templates/control_value/*.html", "app/static/js/control_value.js"]
+          "app/routers/control_value.py", "app/templates/control_value/*.html", "app/static/js/control_value.js",
+          "scripts/control_value.py"]
 
 [highlights]
 about = "Replay highlights: ladder, clutch lives, kill windows, fight/util swings, DB inputs and routes."
