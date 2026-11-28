@@ -244,7 +244,7 @@ guards = ["app/postplant/**", "app/models/replay_postplant.py", "alembic/version
 about = "Map control value: kept ground, round records, the values build, the loop and /control-value."
 tests = ["tests/controlvalue/*.py"]
 guards = ["app/models/control_value.py", "alembic/versions/0039_control_value.py", "app/controlvalue/**",
-          "app/services/control_value_store.py"]
+          "app/services/control_value_store.py", "app/services/control_value_sweep.py"]
 
 [highlights]
 about = "Replay highlights: ladder, clutch lives, kill windows, fight/util swings, DB inputs and routes."
