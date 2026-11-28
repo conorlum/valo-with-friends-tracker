@@ -1,0 +1,400 @@
+"""W5: the control-value DB layer (condense, current records, corpus key, build, usage), on SQLite."""
+import base64
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import sqlalchemy as sa
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+
+from app.coach import areas
+from app.control import encode
+from app.controlvalue import record, values
+from app.db import Base
+from app.models import AccountGroup, AccountGroupMember, Friendship, Match, MatchPlayer, Player, Round
+from app.models.control_value import ControlValueBuild, ControlValueBuildCells, ReplayRoundControlValue
+from app.models.match import MatchSource, Team
+from app.models.replay import Replay, ReplayPlayer, ReplayRound, ReplayRoundControl, UtilModel
+from app.replays import control_format as cf
+from app.replays import format as fmt
+from app.replays import layouts
+from app.services import control_value_store as store
+from app.services import replay_control, replay_view, util_model
+
+TABLES = [Player, Match, MatchPlayer, Round, Replay, ReplayPlayer, ReplayRound, ReplayRoundControl, UtilModel,
+          Friendship, AccountGroup, AccountGroupMember, ReplayRoundControlValue, ControlValueBuild,
+          ControlValueBuildCells]
+KEY = layouts.layout_for("Ascent", "release-13.08").layout.asset_key
+SIDES = {"A": "defense", "B": "attack"}
+V = 0.5 / 128 * fmt.UV_SCALE
+
+
+def _u(cell):
+    return (cell + 0.5) / 128 * fmt.UV_SCALE
+
+
+CALLOUTS = {KEY: [{"name": "X", "u": _u(4), "v": V, "super": "A"}, {"name": "Y", "u": _u(15), "v": V, "super": "A"},
+                  {"name": "Z", "u": _u(25), "v": V, "super": "A"}]}
+WALK = list(range(30))
+FRAMES = np.zeros((13, 30), dtype=np.uint8)
+FRAMES[:, 0:10] = 3
+FRAMES[:, 10:20] = 6
+FRAMES[:, 20:30] = 8
+UNK = np.zeros((13, 30), dtype=bool)
+BLOB = {"v": 1, "t_start": 0.0,
+        "alive": {str(s): [[0.0, 8.0 if s == 0 else None]] for s in range(10)}}
+SLOT_TEAM = {s: "team-1" if s < 5 else "team-2" for s in range(10)}
+CFP = {}
+
+
+def control_blob(unknown=True):
+    ticks = np.arange(13, dtype=float)
+    cps = encode.checkpoint_ticks(ticks)
+    states, _ = encode.encode_states(FRAMES, cps)
+    walk = np.zeros(cf.GRID * cf.GRID, bool)
+    walk[WALK] = True
+    header = {"hz": 16, "walk": base64.b64encode(np.packbits(walk).tobytes()).decode("ascii"),
+              "ticks": [int(t * 16) for t in ticks], "t_start": 0.0, "t_decided": 12.0, "t_end": 12.0,
+              "group_side": SIDES}
+    streams = {"states": states, "coverage": b"", "control": b""}
+    if unknown:
+        unk, offsets = encode.encode_masks(UNK[:, None, :], cps)
+        streams["unknown_a"] = streams["unknown_b"] = unk
+        header["unknown_checkpoints"] = [[t, o, o] for t, o in zip(cps, offsets)]
+    return cf.pack_data(header, streams)
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    eng = create_engine("sqlite:///" + str(tmp_path / "cv.sqlite"))
+    Base.metadata.create_all(eng, tables=[t.__table__ for t in TABLES])
+    CFP.clear()
+    monkeypatch.setattr(areas, "load_painted", lambda key, *a, **k: None)
+    monkeypatch.setattr(areas, "_table", lambda: CALLOUTS)
+    monkeypatch.setattr(replay_control, "round_fingerprint",
+                        lambda replay, groups, n, heights=None, *, context=None:
+                        CFP.get((replay.id, n), f"cfp-{replay.id}-{n}"))
+    monkeypatch.setattr(replay_control, "resolve_current_geometry", lambda db, key: object())
+    monkeypatch.setattr(util_model, "p_side", lambda *a, **k: 0.5)
+    real_layout_for = layouts.layout_for
+
+    def layout_for(map_name, branch, **kw):               # no map has a second layout yet: 14.00 stands in
+        if branch == "release-14.00":
+            return layouts.Selection("layout_pending", layouts.Layout("x", f"{map_name}_14_0", (14, 0), None, None))
+        return real_layout_for(map_name, branch, **kw)
+
+    monkeypatch.setattr(layouts, "layout_for", layout_for)
+    factory = sessionmaker(bind=eng)
+    with factory() as session:
+        yield SimpleNamespace(db=session, factory=factory)
+    eng.dispose()
+
+
+def seed(db, i=1, rounds=(1,), plant_time=None, offset=2.0, branch="release-13.08", unknown=True,
+         outcome="Team A Won"):
+    players = [Player(display_name=f"P{i}-{s}#1") for s in range(10)]
+    db.add_all(players)
+    match = Match(external_id=f"m-{i}", source=MatchSource.SCRAPED, map_name="Ascent",
+                  played_at=datetime(2026, 10, 1, tzinfo=timezone.utc))
+    db.add(match)
+    db.flush()
+    replay = Replay(match_uuid=f"00000000-0000-0000-0000-{i:012d}", match_id=match.id, map_name="Ascent",
+                    round_count=len(rounds), format_version=1, recipe="r", game_branch=branch, source_sha256="x",
+                    source="upload", link_status="linked", link_inputs={}, clock_offset=offset,
+                    linked_at=datetime(2026, 10, 2, tzinfo=timezone.utc))
+    db.add(replay)
+    db.flush()
+    for slot in range(10):
+        mp = MatchPlayer(match_id=match.id, player_id=players[slot].id, agent="Jett",
+                         team=Team.TEAM_1 if slot < 5 else Team.TEAM_2)
+        db.add(mp)
+        db.flush()
+        db.add(ReplayPlayer(replay_id=replay.id, slot=slot, agent="Jett", match_player_id=mp.id,
+                            side_group="A" if slot < 5 else "B"))
+    for n in rounds:
+        db.add(Round(match_id=match.id, round_number=n, outcome=outcome, plant_time=plant_time))
+        db.add(ReplayRound(replay_id=replay.id, round_number=n, data=fmt.encode_blob(BLOB)))
+    db.flush()
+    for n in rounds:
+        db.add(ReplayRoundControl(replay_id=replay.id, round_number=n, status="ok", fingerprint=f"cfp-{replay.id}-{n}",
+                                  data_version=cf.DATA_VERSION, data=control_blob(unknown), summary=b"s"))
+    db.commit()
+    return SimpleNamespace(replay=replay, match=match, players=players)
+
+
+def side_players(s, attack="team-1"):
+    t1 = sorted(p.id for p in s.players[:5])
+    t2 = sorted(p.id for p in s.players[5:])
+    return {"attack": t1, "defense": t2} if attack == "team-1" else {"attack": t2, "defense": t1}
+
+
+def add_model(db, match_ids=()):
+    db.merge(UtilModel(name="win", version=util_model.VERSION, key="model-1",
+                       data={"key": "model-1", "excluded": list(match_ids)}))
+    db.commit()
+
+
+def records(env, replay_id):
+    env.db.expire_all()
+    return {r.round_number: r for r in env.db.scalars(
+        select(ReplayRoundControlValue).where(ReplayRoundControlValue.replay_id == replay_id))}
+
+
+# ---- fingerprint ----------------------------------------------------------
+
+def test_record_fingerprint_sorts_players_and_reads_every_input():
+    base = ("c", "a", "Team A Won", 10.0, 2.0, 7, {"attack": [3, 1], "defense": [2, 4]})
+    fp = store.record_fingerprint(*base)
+    assert len(fp) == 16
+    assert fp == store.record_fingerprint("c", "a", "Team A Won", 10.0, 2.0, 7, {"attack": [1, 3], "defense": [4, 2]})
+    for k, other in enumerate(("d", "b", "Team B Won", 11.0, 3.0, 8, {"attack": [1], "defense": [2, 4]})):
+        changed = list(base)
+        changed[k] = other
+        assert store.record_fingerprint(*changed) != fp, k
+    assert store.record_fingerprint("c", "a", "Team A Won", None, 2.0, 7, base[6]) != fp
+
+
+# ---- record_for_round -----------------------------------------------------
+
+def test_record_for_round_matches_the_record_w2_builds(env):
+    s = seed(env.db, plant_time=10.0)
+    inputs = store.replay_inputs(env.db, s.replay)
+    rec, fp = store.record_for_round(inputs, 1)
+    ca = record.cell_areas(KEY, WALK)
+    expected = record.build_record(
+        frames=FRAMES, unknown_a=UNK, unknown_b=UNK, times=[float(t) for t in range(13)], walk=WALK,
+        t_decided=12.0, t_end=12.0, group_side=SIDES, cell_areas=ca,
+        alive_steps=replay_view.alive_steps(BLOB, SLOT_TEAM, [], 2.0), attack_team="team-1", plant=8.0,
+        winner_side="attack", side_players=side_players(s))
+    assert rec == expected
+    assert fp == store.record_fingerprint("cfp-1-1", ca.areas_hash, "Team A Won", 10.0, 2.0, s.match.id,
+                                          side_players(s))
+
+
+def test_blob_without_unknown_streams_is_stored_failed(env):
+    s = seed(env.db, unknown=False)
+    with pytest.raises(store.NoUnknown):
+        store.record_for_round(store.replay_inputs(env.db, s.replay), 1)
+    assert store.condense_replay(env.factory, s.replay.id) == "failed:no unknown streams"
+    row = records(env, s.replay.id)[1]
+    assert row.status == "failed" and row.error == "no unknown streams"
+    assert row.data is None and row.area_states is None
+
+
+# ---- condense -------------------------------------------------------------
+
+def test_condense_writes_one_ok_record_per_round_and_a_second_run_writes_nothing(env, monkeypatch):
+    s = seed(env.db, rounds=(1, 2, 13))
+    assert store.condense_replay(env.factory, s.replay.id) == "ok:3"
+    rows = records(env, s.replay.id)
+    assert sorted(rows) == [1, 2, 13]
+    for n, row in rows.items():
+        assert row.status == "ok" and row.rules_version == record.RULES_VERSION
+        assert row.control_fingerprint == f"cfp-{s.replay.id}-{n}"
+        assert row.data and row.area_states
+        rec = record.decode(row.data, row.area_states)
+        assert rec["players"] == side_players(s, "team-1" if n <= 12 else "team-2")
+    calls = []
+    real = store.record_for_round
+    monkeypatch.setattr(store, "record_for_round", lambda *a: calls.append(a) or real(*a))
+    assert store.condense_replay(env.factory, s.replay.id) == "skipped:current"
+    assert calls == []
+
+
+def test_changed_control_fingerprint_or_plant_time_makes_the_replay_pending(env):
+    s = seed(env.db)
+    rid = s.replay.id
+    assert store.pending_replay_ids(env.db, 5, set()) == [rid]
+    assert store.pending_replay_ids(env.db, 5, {rid}) == []
+    store.condense_replay(env.factory, rid)
+    assert store.pending_replay_ids(env.db, 5, set()) == []
+    env.db.execute(sa.update(ReplayRoundControl).values(fingerprint="changed"))
+    env.db.commit()
+    assert store.pending_replay_ids(env.db, 5, set()) == [rid]
+    CFP[(rid, 1)] = "changed"
+    assert store.condense_replay(env.factory, rid) == "ok:1"
+    assert store.pending_replay_ids(env.db, 5, set()) == []
+    env.db.execute(sa.update(Round).values(plant_time=33.0))
+    env.db.commit()
+    assert store.pending_replay_ids(env.db, 5, set()) == [rid]
+    assert store.condense_replay(env.factory, rid) == "ok:1"
+    assert store.pending_replay_ids(env.db, 5, set()) == []
+
+
+def test_pending_orders_newest_first_and_leaves_out_pending_layouts(env):
+    a = seed(env.db, 1)
+    b = seed(env.db, 2)
+    c = seed(env.db, 3, branch="release-14.00")
+    assert store.pending_replay_ids(env.db, 5, set()) == [b.replay.id, a.replay.id]
+    assert store.pending_replay_ids(env.db, 1, set()) == [b.replay.id]
+    assert store.condense_replay(env.factory, c.replay.id).startswith("skipped:")
+
+
+def test_one_corrupt_blob_fails_that_round_only(env):
+    s = seed(env.db, rounds=(1, 2, 3))
+    env.db.execute(sa.update(ReplayRoundControl).where(ReplayRoundControl.round_number == 2).values(data=b"junk"))
+    env.db.commit()
+    assert store.condense_replay(env.factory, s.replay.id) == "ok:2"
+    rows = records(env, s.replay.id)
+    assert [rows[n].status for n in (1, 2, 3)] == ["ok", "failed", "ok"]
+    assert rows[2].error
+    assert store.pending_replay_ids(env.db, 5, set()) == []
+
+
+# ---- current rounds -------------------------------------------------------
+
+def test_current_rounds_leaves_out_stale_control_and_pending_layouts(env):
+    a = seed(env.db, 1)
+    b = seed(env.db, 2)
+    c = seed(env.db, 3)
+    for s in (a, b, c):
+        store.condense_replay(env.factory, s.replay.id)
+    got = store.current_rounds(env.db, KEY, with_data=False)
+    assert [(r.replay_id, r.round_number) for r, _ in got] == [(a.replay.id, 1), (b.replay.id, 1), (c.replay.id, 1)]
+    assert [rep.id for _, rep in got] == [a.replay.id, b.replay.id, c.replay.id]
+    assert "data" in sa.inspect(got[0][0]).unloaded and "area_states" in sa.inspect(got[0][0]).unloaded
+    full = store.current_rounds(env.db, KEY, with_data=True)
+    assert full[0][0].data and full[0][0].area_states
+    CFP[(b.replay.id, 1)] = "newer"                       # b's control row is stale
+    env.db.execute(sa.update(Replay).where(Replay.id == c.replay.id).values(game_branch="release-14.00"))
+    env.db.commit()
+    env.db.expire_all()
+    got = store.current_rounds(env.db, KEY, with_data=False)
+    assert [r.replay_id for r, _ in got] == [a.replay.id]
+    env.db.execute(sa.update(Round).where(Round.match_id == a.match.id).values(outcome="Team B Won"))
+    env.db.commit()
+    assert store.current_rounds(env.db, KEY, with_data=False) == []      # the record fingerprint moved on
+
+
+def test_asset_keys_lists_linked_ok_layouts(env):
+    seed(env.db, 1)
+    seed(env.db, 2, branch="release-14.00")
+    assert store.asset_keys(env.db) == [KEY]
+
+
+# ---- corpus key, rebuild_due, build, meta and cells -----------------------
+
+def _age(env, replay_id, seconds):
+    env.db.execute(sa.update(ReplayRoundControlValue).where(ReplayRoundControlValue.replay_id == replay_id)
+                   .values(computed_at=datetime.now(timezone.utc) - timedelta(seconds=seconds)))
+    env.db.commit()
+    store.clear_cache()
+
+
+def test_corpus_key_changes_with_rows_and_model(env):
+    a = seed(env.db, 1)
+    store.condense_replay(env.factory, a.replay.id)
+    rows = store.current_rounds(env.db, KEY, with_data=False)
+    m1, m2 = {"key": "m1"}, {"key": "m2"}
+    k = store.corpus_key(rows, m1)
+    assert k == store.corpus_key(rows, m1) and k != store.corpus_key(rows, m2) and k != store.corpus_key(rows, None)
+    assert k != store.corpus_key([], m1)
+
+
+def test_rebuild_due_waits_for_quiet_records_and_a_moved_key(env):
+    s = seed(env.db)
+    add_model(env.db, [s.match.id])
+    store.condense_replay(env.factory, s.replay.id)
+    _age(env, s.replay.id, 30)
+    assert store.rebuild_due(env.db, KEY) is False
+    _age(env, s.replay.id, 130)
+    assert store.rebuild_due(env.db, KEY) is True
+    assert store.rebuild(env.factory, KEY).startswith("ok:")
+    env.db.expire_all()
+    _age(env, s.replay.id, 500)
+    assert store.rebuild_due(env.db, KEY) is False        # unchanged key
+
+
+def _build_corpus(env, n=3):
+    shapes = [seed(env.db, i, rounds=(1, 13), outcome="Team A Won" if i % 2 else "Team B Won")
+              for i in range(1, n + 1)]
+    add_model(env.db, [s.match.id for s in shapes])
+    for s in shapes:
+        store.condense_replay(env.factory, s.replay.id)
+    return shapes
+
+
+def test_rebuild_stores_meta_and_slices_and_never_builds_on_read(env, monkeypatch):
+    shapes = _build_corpus(env)
+    assert store.read_meta(env.db, KEY) == (None, True)
+    assert store.read_cells(env.db, KEY, "attack", "pre:0") is None
+    assert store.rebuild(env.factory, KEY) == "ok:6"
+    env.db.expire_all()
+    meta, stale = store.read_meta(env.db, KEY)
+    assert stale is False and meta["rounds"] == 6 and meta["matches"] == 3
+    sl = store.read_cells(env.db, KEY, "attack", "pre:0")
+    assert set(sl) >= {"value", "lo", "hi", "label"} and len(sl["value"]) == len(meta["walk"])
+    assert store.read_cells(env.db, KEY, "attack", "nope") is None
+    assert store.rebuild(env.factory, KEY) == "skipped:current"
+    # a new record moves the corpus key: stale, and the read path builds nothing
+    built = {"n": 0}
+    monkeypatch.setattr(values, "build", lambda *a, **k: built.__setitem__("n", built["n"] + 1))
+    extra = seed(env.db, 9, rounds=(1, 13))
+    store.condense_replay(env.factory, extra.replay.id)
+    store.clear_cache()
+    env.db.expire_all()
+    meta2, stale2 = store.read_meta(env.db, KEY)
+    assert stale2 is True and meta2 == meta
+    assert built["n"] == 0
+
+
+def test_read_cells_caches_what_it_decoded(env, monkeypatch):
+    _build_corpus(env)
+    store.rebuild(env.factory, KEY)
+    env.db.expire_all()
+    count = {"n": 0}
+    real = values.unpack_slice
+    monkeypatch.setattr(values, "unpack_slice", lambda data: count.__setitem__("n", count["n"] + 1) or real(data))
+    first = store.read_cells(env.db, KEY, "defense", "pre:0")
+    second = store.read_cells(env.db, KEY, "defense", "pre:0")
+    assert count["n"] == 1 and first is second
+    store.clear_cache()
+    store.read_cells(env.db, KEY, "defense", "pre:0")
+    assert count["n"] == 2
+
+
+def test_slice_cache_holds_at_most_64(env):
+    for i in range(70):
+        store._remember_slice((KEY, "k", "attack", f"w{i}"), {"i": i})
+    assert len(store._slices) == 64 and (KEY, "k", "attack", "w0") not in store._slices
+
+
+# ---- usage ----------------------------------------------------------------
+
+def test_usage_counts_only_rounds_with_a_circle_player_on_that_side(env):
+    s = seed(env.db, rounds=(1, 13))
+    store.condense_replay(env.factory, s.replay.id)
+    me = s.players[0]                                       # team-1: attacks round 1, defends round 13
+    got = store.usage(env.db, KEY, me.id)
+    assert got["attack"]["pre:0"]["X"] == {"held": 0, "n": 1}       # X is held by the defense side
+    assert got["defense"]["pre:0"]["X"] == {"held": 1, "n": 1}
+    friend = s.players[5]                                   # team-2
+    env.db.add(Friendship(owner_player_id=me.id, friend_player_id=friend.id))
+    env.db.commit()
+    store.clear_cache()
+    both = store.usage(env.db, KEY, me.id)
+    assert both["attack"]["pre:0"]["X"] == {"held": 0, "n": 2}
+    assert both["defense"]["pre:0"]["X"] == {"held": 2, "n": 2}
+
+
+def test_usage_for_a_viewer_with_no_rounds_is_zeros(env):
+    s = seed(env.db, rounds=(1, 13))
+    store.condense_replay(env.factory, s.replay.id)
+    nobody = Player(display_name="Nobody#1")
+    env.db.add(nobody)
+    env.db.commit()
+    got = store.usage(env.db, KEY, nobody.id)
+    for side in ("attack", "defense"):
+        assert got[side]["pre:0"]["X"] == {"held": 0, "n": 0}
+        assert all(v == {"held": 0, "n": 0} for w in got[side].values() for v in w.values())
+
+
+def test_usage_never_reads_the_cell_data(env):
+    s = seed(env.db, rounds=(1, 13))
+    store.condense_replay(env.factory, s.replay.id)
+    env.db.execute(sa.update(ReplayRoundControlValue).values(data=b"garbage"))
+    env.db.commit()
+    got = store.usage(env.db, KEY, s.players[0].id)
+    assert got["defense"]["pre:0"]["X"] == {"held": 1, "n": 1}
