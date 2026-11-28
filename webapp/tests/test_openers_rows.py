@@ -192,6 +192,38 @@ def test_a_blob_that_fails_to_decode_is_skipped(db):
     assert len(out) == 10 and {r["round_number"] for r in out} == {2}
 
 
+def _replace_round_1(db, replay, blob):
+    db.get(ReplayRound, (replay.id, 1)).data = fmt.encode_blob(blob)
+    db.commit()
+
+
+def test_a_round_whose_segment_arrays_differ_is_skipped_and_the_other_kept(db):
+    replay, _ = build(db)
+    blob = blob_for()
+    blob["tracks"]["0"] = [{"t0": 0.0, "u": [100, 0], "v": [500, 0], "yaw": [0, 0], "z": [0]}]
+    _replace_round_1(db, replay, blob)
+    out = rows(db, replay)
+    assert len(out) == 10 and {r["round_number"] for r in out} == {2}
+
+
+def test_a_round_with_a_malformed_kills_row_is_skipped_and_the_other_kept(db):
+    replay, _ = build(db)
+    blob = blob_for()
+    blob["kills"] = [{"killer": 0, "victim": 1}]  # no time
+    _replace_round_1(db, replay, blob)
+    out = rows(db, replay)
+    assert len(out) == 10 and {r["round_number"] for r in out} == {2}
+
+
+def test_a_round_with_a_malformed_player_is_skipped_and_the_other_kept(db):
+    replay, _ = build(db)
+    blob = blob_for()
+    blob["players"][0] = {"agent": "X", "side": "A"}  # no slot
+    _replace_round_1(db, replay, blob)
+    out = rows(db, replay)
+    assert len(out) == 10 and {r["round_number"] for r in out} == {2}
+
+
 def test_the_stamp_changes_with_the_revision_and_the_layouts_file(monkeypatch):
     base = openers.paint_and_stamp()[2]
     assert openers.paint_and_stamp()[2] == base

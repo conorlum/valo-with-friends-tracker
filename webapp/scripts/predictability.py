@@ -32,37 +32,41 @@ COLORS = ["#d62728", "#1f77b4", "#2ca02c", "#9467bd", "#ff7f0e", "#17becf", "#8c
 # ------------------------------------------------------------------ the resumable row file
 
 
-def done_replay_ids(path: Path) -> set[int]:
-    done: set[int] = set()
+def done_replay_ids(path: Path, stamp: str) -> set[int]:
+    """Replays whose latest line was built under `stamp`; a line with another (or no) stamp is walked again."""
+    latest: dict[int, object] = {}
     if not Path(path).exists():
-        return done
+        return set()
     with Path(path).open(encoding="utf-8") as stream:
         for line in stream:
             try:
-                done.add(int(json.loads(line)["replay_id"]))
-            except (ValueError, KeyError, TypeError):
+                record = json.loads(line)
+                latest[int(record["replay_id"])] = record.get("stamp")
+            except (ValueError, KeyError, TypeError, AttributeError):
                 continue  # a torn last line: that replay is walked again
-    return done
+    return {rid for rid, built_under in latest.items() if built_under == stamp}
 
 
-def append_replay(path: Path, replay_id: int, replay_uuid: str, rows: list[dict]) -> None:
+def append_replay(path: Path, replay_id: int, replay_uuid: str, rows: list[dict], stamp: str) -> None:
     with Path(path).open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps({"replay_id": replay_id, "replay_uuid": replay_uuid, "rows": rows},
+        stream.write(json.dumps({"replay_id": replay_id, "replay_uuid": replay_uuid, "stamp": stamp, "rows": rows},
                                 default=str, separators=(",", ":")) + "\n")
         stream.flush()
 
 
 def load_rows(path: Path) -> list[dict]:
-    rows: list[dict] = []
+    """Every replay's rows from its latest line (a later line replaces an earlier one for the same replay)."""
+    by_replay: dict[int, list[dict]] = {}
     if not Path(path).exists():
-        return rows
+        return []
     with Path(path).open(encoding="utf-8") as stream:
         for line in stream:
             try:
-                rows.extend(json.loads(line)["rows"])
-            except (ValueError, KeyError, TypeError):
+                record = json.loads(line)
+                by_replay[int(record["replay_id"])] = list(record["rows"])
+            except (ValueError, KeyError, TypeError, AttributeError):
                 continue
-    return rows
+    return [row for rows in by_replay.values() for row in rows]
 
 
 # ------------------------------------------------------------------ printed lines
@@ -228,7 +232,7 @@ def walk(out_dir: Path) -> dict[int, str]:
                                                          .where(Player.id.in_(friend_ids)))}
         db.rollback()
     (out_dir / "friends.json").write_text(json.dumps({str(k): v for k, v in friends.items()}), encoding="utf-8")
-    done = done_replay_ids(rows_path)
+    done = done_replay_ids(rows_path, stamp)
     total = len(ids)
     for count, (rid, uuid) in enumerate(ids, 1):
         if rid in done:
@@ -248,7 +252,7 @@ def walk(out_dir: Path) -> dict[int, str]:
                         r["impact"] = None if impact.get((r["round_number"], r["match_player_id"])) is None \
                             else float(impact[(r["round_number"], r["match_player_id"])])
                         r["replay_uuid"] = uuid
-                append_replay(rows_path, rid, uuid, rows)
+                append_replay(rows_path, rid, uuid, rows, stamp)
             except Exception as error:  # one replay failing is walked again on the next run
                 print(f"replay {rid} failed: {type(error).__name__}: {str(error).splitlines()[0] if str(error) else ''}")
             finally:
@@ -272,7 +276,12 @@ def build_samples(rows: list[dict], friends: dict[int, str], n: int, seed: int) 
             data = db.query(ReplayRound.data).filter_by(replay_id=rid, round_number=rn).scalar()
             if data is None or not round_rows:
                 continue
-            blob = fmt.decode_blob(data)
+            try:
+                blob = fmt.decode_blob(data)
+                paths = {r["slot"]: [[u, v] for _t, u, v, _z in extract.positions(blob, r["slot"])]
+                         for r in round_rows}
+            except Exception:  # an undecodable round is left out of the samples
+                continue
             agents = {s: a for s, a in db.query(ReplayPlayer.slot, ReplayPlayer.agent).filter_by(replay_id=rid)}
             mine = {r["team_group"] for r in round_rows if r.get("player_id") in friends}
             players = []
@@ -284,7 +293,7 @@ def build_samples(rows: list[dict], friends: dict[int, str], n: int, seed: int) 
                     label = f"{'ally' if r['team_group'] in mine else 'enemy'} {agents.get(r['slot'], '?')}"
                 players.append({"label": label, "friend": friend, "opener": r["opener"],
                                 "entered_at": r["entered_at"],
-                                "path": [[u, v] for _t, u, v, _z in extract.positions(blob, r["slot"])]})
+                                "path": paths[r["slot"]]})
             samples.append({"replay_uuid": round_rows[0]["replay_uuid"], "round_number": rn,
                             "asset_key": round_rows[0]["asset_key"], "players": players})
         db.rollback()

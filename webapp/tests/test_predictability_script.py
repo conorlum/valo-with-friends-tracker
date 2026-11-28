@@ -23,14 +23,39 @@ def sample(n, uuid="aaaa"):
 
 def test_resume_skips_a_replay_already_written(tmp_path):
     path = tmp_path / "rows.jsonl"
-    assert script.done_replay_ids(path) == set()
-    script.append_replay(path, 7, "u7", [{"replay_id": 7, "opener": "A"}])
-    script.append_replay(path, 8, "u8", [])
-    assert script.done_replay_ids(path) == {7, 8}
+    assert script.done_replay_ids(path, "s") == set()
+    script.append_replay(path, 7, "u7", [{"replay_id": 7, "opener": "A"}], "s")
+    script.append_replay(path, 8, "u8", [], "s")
+    assert script.done_replay_ids(path, "s") == {7, 8}
     assert script.load_rows(path) == [{"replay_id": 7, "opener": "A"}]
     with path.open("a", encoding="utf-8") as stream:
         stream.write('{"replay_id": 9, "rows": [')  # a torn last line from a stopped run
-    assert script.done_replay_ids(path) == {7, 8}
+    assert script.done_replay_ids(path, "s") == {7, 8}
+
+
+def test_a_line_with_an_old_stamp_is_walked_again_and_the_current_one_is_skipped(tmp_path):
+    path = tmp_path / "rows.jsonl"
+    script.append_replay(path, 7, "u7", [{"replay_id": 7, "opener": "old"}], "old-stamp")
+    script.append_replay(path, 8, "u8", [{"replay_id": 8, "opener": "A"}], "new-stamp")
+    assert script.done_replay_ids(path, "new-stamp") == {8}
+    assert script.done_replay_ids(path, "old-stamp") == {7}
+
+
+def test_a_line_without_a_stamp_is_walked_again(tmp_path):
+    path = tmp_path / "rows.jsonl"
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({"replay_id": 5, "replay_uuid": "u5", "rows": []}) + "\n")
+    assert script.done_replay_ids(path, "new-stamp") == set()
+
+
+def test_the_later_line_wins_when_reading(tmp_path):
+    path = tmp_path / "rows.jsonl"
+    script.append_replay(path, 7, "u7", [{"replay_id": 7, "opener": "old"}], "old-stamp")
+    script.append_replay(path, 8, "u8", [{"replay_id": 8, "opener": "A"}], "new-stamp")
+    script.append_replay(path, 7, "u7", [{"replay_id": 7, "opener": "new"}], "new-stamp")
+    assert sorted(script.load_rows(path), key=lambda r: r["replay_id"]) == [
+        {"replay_id": 7, "opener": "new"}, {"replay_id": 8, "opener": "A"}]
+    assert script.done_replay_ids(path, "new-stamp") == {7, 8}
 
 
 def test_the_validation_page_has_one_svg_per_round_and_the_round_link(tmp_path):
@@ -68,6 +93,7 @@ def test_a_null_difference_reads_no_clear_difference():
 
 def test_jsonl_lines_are_one_replay_each(tmp_path):
     path = tmp_path / "rows.jsonl"
-    script.append_replay(path, 1, "u1", [{"replay_id": 1}, {"replay_id": 1}])
+    script.append_replay(path, 1, "u1", [{"replay_id": 1}, {"replay_id": 1}], "s1")
     lines = path.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 1 and json.loads(lines[0])["replay_uuid"] == "u1"
+    assert json.loads(lines[0])["stamp"] == "s1"

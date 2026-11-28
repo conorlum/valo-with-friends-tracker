@@ -25,16 +25,18 @@ _MERGE_CAST_S = 0.5
 
 def region_lookup(asset_key, map_name, painted_table, callout_table) -> Callable:
     """(u, v, z) -> super region or None. Paint and callouts are read once; lookups are memoised per cell."""
-    key = asset_key if areas.callouts(asset_key, callout_table) else map_name
+    # A later layout's paint is keyed by asset key and its callouts may or may not exist: each falls back alone.
+    paint_key = asset_key if asset_key in (painted_table or {}) else map_name
+    callout_key = asset_key if areas.callouts(asset_key, callout_table) else map_name
     memo: dict = {}
 
     def lookup(u, v, z=None):
         mkey = (areas.cell_at(u, v), z // 10 if z is not None else None)
         if mkey in memo:
             return memo[mkey]
-        found = areas.area_at(key, u, v, z, table=callout_table, painted_table=painted_table)
+        found = areas.area_at(paint_key, u, v, z, table=callout_table, painted_table=painted_table)
         if found is None:
-            found = areas._nearest_label(key, u, v, callout_table)
+            found = areas._nearest_label(callout_key, u, v, callout_table)
         label = found["super"] if found else None
         memo[mkey] = label
         return label
@@ -80,7 +82,9 @@ def own_contact(blob: dict, slot: int) -> tuple[float, str]:
             continue
         consider(row.get("t"), "damage")
     for row in blob.get("kills") or []:
-        if slot in (row.get("killer"), row.get("victim")):
+        if row.get("victim") == slot:  # a self-kill is a death
+            consider(row.get("t"), "death")
+        elif row.get("killer") == slot:
             consider(row.get("t"), "kill")
     for interval in (blob.get("alive") or {}).get(str(slot), []):
         if len(interval) >= 3 and interval[2] == "kill":
@@ -143,7 +147,8 @@ def first_duel(blob: dict, slot: int) -> str | None:
 def util_casts(blob: dict, slot: int, end_t: float) -> int:
     times = []
     for row in blob.get("util") or []:
-        if row.get("by") != slot or not 0 <= row.get("t", -1) <= end_t:
+        # t == 0 is util already standing at barrier drop (placed in the buy phase), not a cast in the opening
+        if row.get("by") != slot or not 0 < row.get("t", -1) <= end_t:
             continue
         k = row.get("k")
         if k == "ability" and row.get("kind") != "Bomb" or k in ("flash", "nearsight"):

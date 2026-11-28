@@ -86,18 +86,18 @@ def replay_rows(db, replay, painted_table, callout_table, stamp) -> list[dict]:
     blobs = db.query(ReplayRound.round_number, ReplayRound.data).filter(ReplayRound.replay_id == replay.id) \
         .order_by(ReplayRound.round_number)
     for n, data in blobs:
+        if n not in econ:
+            continue
         try:
             blob = fmt.decode_blob(data)
-        except Exception:
-            continue
-        if n not in econ:
+            openers = extract.round_openers(blob, region_of, uv_per_unit)
+        except Exception:  # a blob or track that will not decode, or a malformed row: this round is skipped
             continue
         team1_loadout, team2_loadout, winner = econ[n]
         tier = {"team-1": economy_graphs._tier_for(team1_loadout, n),
                 "team-2": economy_graphs._tier_for(team2_loadout, n)}
         sides = round_link(replay, groups, n)["sides"]
         fingerprint, summary = controls.get(n, (None, None))
-        openers = extract.round_openers(blob, region_of, uv_per_unit)
         for slot, found in sorted(openers.items()):
             group = groups.get(slot)
             team = side_to_team.get(group)

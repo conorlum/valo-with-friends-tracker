@@ -121,6 +121,17 @@ def test_demo_fragments_404_and_pages_have_no_placeholders(site, seen, monkeypat
     assert "/squad/openings" not in _body(squad_router.squad_page(_request(main, "/squad"), db=site))
 
 
+def test_demo_fragments_404_before_the_login_check(site, seen, monkeypatch):
+    _demo(monkeypatch)
+    with pytest.raises(HTTPException) as err:
+        squad_router.squad_openings_fragment(_request(None, "/squad/openings"), db=site)
+    assert err.value.status_code == 404
+    main, _, _ = _group(site)
+    with pytest.raises(HTTPException) as err:
+        players_router.player_openings_fragment(_request(None), "main#1", db=site)
+    assert err.value.status_code == 404
+
+
 def test_squad_fragment_logged_out_redirects_to_login(site, seen):
     response = squad_router.squad_openings_fragment(_request(None, "/squad/openings"), db=site)
     assert response.status_code == 303

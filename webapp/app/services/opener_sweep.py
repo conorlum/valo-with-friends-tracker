@@ -4,7 +4,12 @@ Same shape as kill_impact_sweep: after 90 s, take up to ten newest replays whose
 every 60 s. A replay's rows are stale when the stamp (opener revision, area paint, layout registry), its match,
 recipe or link time, or a round's stored control fingerprint differs from what the rows were built from. Each
 replay is rebuilt in its own session and transaction (nothing is held across replays); a replay that gives no rows
-(layout not ok) or fails cools down in memory for six hours. Deploy drain pauses new work. Never in demo mode.
+(layout not ok) or fails cools down in memory for six hours; a failure keeps its Site health row until that replay
+is rebuilt or gone. Deploy drain pauses new work. Never in demo mode.
+
+Limit: staleness is judged only on rows that exist, so a round that was skipped (no economy rows, a blob that will
+not decode) is not looked at again unless something else about the replay changes. A restamp (an
+`OPENER_REVISION` bump) rebuilds every replay.
 """
 
 from __future__ import annotations
@@ -112,6 +117,7 @@ def run_forever(session_factory, stop, every_s=CYCLE_S, first_delay_s=FIRST_DELA
     """Keep cooldowns across passes; report failures without killing the loop."""
     site_health.register(LOOP_NAME, every_s)
     failed_until: dict[int, float] = {}
+    failing: set[int] = set()  # replays that failed (not merely "skipped") and are still cooling down
     try:
         if stop.wait(first_delay_s):
             return
@@ -125,9 +131,11 @@ def run_forever(session_factory, stop, every_s=CYCLE_S, first_delay_s=FIRST_DELA
                 log.exception("opener sweep failed")
                 site_health.loop_failed(LOOP_NAME, exc)
             else:
-                if counts.get("failed_ids"):
+                # A failed replay keeps the row until it is rebuilt or gone: its cooldown hides it from the pass.
+                failing = set(counts.get("failed_ids") or []) | (failing & set(failed_until))
+                if failing:
                     site_health.loop_failed(
-                        LOOP_NAME, RuntimeError(f"openers failed for replays {counts['failed_ids']}"))
+                        LOOP_NAME, RuntimeError(f"openers failed for replays {sorted(failing)}"))
                 else:
                     site_health.loop_ok(LOOP_NAME)
             site_health.beat(LOOP_NAME, "end")

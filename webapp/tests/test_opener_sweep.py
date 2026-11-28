@@ -296,6 +296,73 @@ def test_a_pass_with_a_failure_reports_the_replay_id(monkeypatch, health_calls):
     assert not [c for c in health_calls if c[0] == "loop_ok"]
 
 
+def drive_passes(monkeypatch, results):
+    """run_forever over several passes; each result is a counts dict, or a callable(failed_until) -> counts."""
+    stop = threading.Event()
+    queue = list(results)
+    seen = {}
+
+    def fake(session_factory, stop_event, failed_until, now, **kwargs):
+        seen["failed_until"] = failed_until
+        step = queue.pop(0)
+        if not queue:
+            stop.set()
+        return step(failed_until) if callable(step) else step
+
+    monkeypatch.setattr(opener_sweep, "run_pass", fake)
+    opener_sweep.run_forever(None, stop, every_s=0, first_delay_s=0)
+
+
+def names(health_calls):
+    return [c[0] for c in health_calls if c[0] in ("loop_ok", "loop_failed")]
+
+
+def test_a_clean_pass_while_the_failed_replay_cools_down_does_not_resolve_the_row(monkeypatch, health_calls):
+    def fail(failed_until):
+        failed_until[41] = 10 ** 9
+        return {"failed": 1, "failed_ids": [41]}
+
+    def clean(failed_until):
+        return {"written": 1}  # 41 is still cooling down, so it is not selected
+    drive_passes(monkeypatch, [fail, clean, clean])
+    assert names(health_calls) == ["loop_failed", "loop_failed", "loop_failed"]
+    last = [c for c in health_calls if c[0] == "loop_failed"][-1]
+    assert "41" in str(last[1][1])
+
+
+def test_the_row_resolves_when_the_failed_replay_is_gone_from_the_cooldown(monkeypatch, health_calls):
+    def fail(failed_until):
+        failed_until[41] = 10 ** 9
+        return {"failed": 1, "failed_ids": [41]}
+
+    def rebuilt(failed_until):
+        failed_until.pop(41, None)  # its cooldown ended and it then succeeded
+        return {"written": 1}
+    drive_passes(monkeypatch, [fail, rebuilt])
+    assert names(health_calls) == ["loop_failed", "loop_ok"]
+
+
+def test_a_skipped_replay_cooling_down_does_not_hold_the_failure_row(monkeypatch, health_calls):
+    def fail(failed_until):
+        failed_until[41] = 10 ** 9
+        return {"failed": 1, "failed_ids": [41]}
+
+    def skipped_other(failed_until):
+        failed_until[42] = 10 ** 9  # "skipped" cooldown, not a failure
+        failed_until.pop(41, None)
+        return {"skipped": 1}
+    drive_passes(monkeypatch, [fail, skipped_other])
+    assert names(health_calls) == ["loop_failed", "loop_ok"]
+
+
+def test_a_skipped_replay_alone_reports_ok(monkeypatch, health_calls):
+    def skipped(failed_until):
+        failed_until[42] = 10 ** 9
+        return {"skipped": 1}
+    drive_passes(monkeypatch, [skipped, {"written": 1}])
+    assert names(health_calls) == ["loop_ok", "loop_ok"]
+
+
 def test_a_clean_pass_reports_ok(monkeypatch, health_calls):
     drive_forever(monkeypatch, {"written": 2})
     assert [c for c in health_calls if c[0] == "loop_ok"] == [("loop_ok", ("openers",))]

@@ -101,6 +101,29 @@ def test_util_casts():
     assert ex.util_casts(blob, 0, 10.0) == 2
 
 
+def test_util_placed_in_the_buy_phase_is_not_util_in_the_opening():
+    for row in ({"k": "ability", "kind": "Wall"}, {"k": "flash"}, {"k": "nearsight"}):
+        at_zero = blob_with(util=[{**row, "by": 0, "t": 0.0}])
+        just_after = blob_with(util=[{**row, "by": 0, "t": 0.1}])
+        assert ex.util_casts(at_zero, 0, 10.0) == 0, row
+        assert ex.util_casts(just_after, 0, 10.0) == 1, row
+    mixed = blob_with(util=[{"k": "ability", "by": 0, "t": 0.0, "kind": "Wall"},
+                            {"k": "ability", "by": 0, "t": 0.0, "kind": "Cable"},
+                            {"k": "ability", "by": 0, "t": 5.0, "kind": "Smoke"}])
+    assert ex.util_casts(mixed, 0, 10.0) == 1
+    assert ex.util_casts(blob_with(util=[{"k": "flash", "by": 0, "t": -0.1}]), 0, 10.0) == 0
+
+
+def test_contact_kind_says_whether_the_player_killed_or_was_killed():
+    assert ex.own_contact(blob_with(kills=[{"t": 5.0, "killer": 0, "victim": 1}]), 0) == (5.0, "kill")
+    assert ex.own_contact(blob_with(kills=[{"t": 5.0, "killer": 1, "victim": 0}]), 0) == (5.0, "death")
+    assert ex.own_contact(blob_with(kills=[{"t": 5.0, "killer": 0, "victim": 0}]), 0) == (5.0, "death")
+    assert ex.own_contact(blob_with(kills=[{"t": 5.0, "killer": 1, "victim": 2}]), 0) == (40.0, "none")
+    # the earlier of a kill and a death still wins
+    both = blob_with(kills=[{"t": 9.0, "killer": 0, "victim": 1}, {"t": 4.0, "killer": 1, "victim": 0}])
+    assert ex.own_contact(both, 0) == (4.0, "death")
+
+
 def test_control_margin():
     r0 = cf.encode_totals([[(0, 160)], [], [], [], [], [], [], []])
     r1 = cf.encode_totals([[], [], [], [(1, 80)], [], [], [], []])
@@ -131,9 +154,48 @@ def test_region_lookup_prefers_asset_key_and_memoises(monkeypatch):
         calls.append(key)
         return {"super": "P"}
     monkeypatch.setattr(areas, "area_at", fake)
-    look = ex.region_lookup("Ascent_13_1", "Ascent", {}, table)
+    look = ex.region_lookup("Ascent_13_1", "Ascent", {"Ascent_13_1": object()}, table)
     assert look(10, 10, 55) == "P" and look(11, 11, 52) == "P"
     assert calls == ["Ascent_13_1"]
+
+
+def _recording_area_at(monkeypatch, result=None):
+    calls = []
+
+    def fake(key, u, v, z, table=None, **kw):
+        calls.append((key, kw.get("painted_table")))
+        return result
+    monkeypatch.setattr(areas, "area_at", fake)
+    return calls
+
+
+def test_a_later_layouts_own_paint_is_used(monkeypatch):
+    calls = _recording_area_at(monkeypatch, {"super": "P"})
+    painted = {"Ascent": object(), "Ascent_13_1": object()}
+    table = {"Ascent": [{"name": "T", "super": "Mid", "u": 0, "v": 0}],
+             "Ascent_13_1": [{"name": "H", "super": "B", "u": 0, "v": 0}]}
+    assert ex.region_lookup("Ascent_13_1", "Ascent", painted, table)(1, 1, None) == "P"
+    assert [k for k, _ in calls] == ["Ascent_13_1"]
+
+
+def test_paint_and_callouts_fall_back_separately(monkeypatch):
+    painted_base = {"Ascent": object()}
+    table_later = {"Ascent": [{"name": "T", "super": "Mid", "u": 0, "v": 0}],
+                   "Ascent_13_1": [{"name": "H", "super": "B", "u": 0, "v": 0}]}
+    # a later layout with callouts but no paint of its own: the base paint, the later layout's callouts
+    calls = _recording_area_at(monkeypatch, None)
+    assert ex.region_lookup("Ascent_13_1", "Ascent", painted_base, table_later)(1, 1, None) == "B"
+    assert [k for k, _ in calls] == ["Ascent"]
+    # a later layout with paint but no callouts of its own: its paint, the base callouts
+    calls = _recording_area_at(monkeypatch, None)
+    painted_later = {"Ascent_13_1": object()}
+    table_base = {"Ascent": [{"name": "T", "super": "Mid", "u": 0, "v": 0}]}
+    assert ex.region_lookup("Ascent_13_1", "Ascent", painted_later, table_base)(1, 1, None) == "Mid"
+    assert [k for k, _ in calls] == ["Ascent_13_1"]
+    # the base layout itself
+    calls = _recording_area_at(monkeypatch, None)
+    assert ex.region_lookup("Ascent", "Ascent", painted_base, table_base)(1, 1, None) == "Mid"
+    assert [k for k, _ in calls] == ["Ascent"]
 
 
 UPU = 0.5  # uv per unit: 1 m = 100 * UPU = 50 uv
@@ -200,5 +262,5 @@ def test_round_openers():
     assert set(out) == {0, 1, 2}
     assert out[0] == {"opener": "A", "entered_at": 3.0, "contact_t": 6.0, "contact_kind": "kill",
                       "first_duel": "kill", "util_casts": 1}
-    assert out[1]["opener"] == "Spawn" and out[1]["contact_kind"] == "kill"
+    assert out[1]["opener"] == "Spawn" and out[1]["contact_kind"] == "death"
     assert out[2]["opener"] is None

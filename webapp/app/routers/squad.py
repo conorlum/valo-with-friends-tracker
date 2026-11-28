@@ -31,11 +31,11 @@ def squad_page(request: Request, db: Session = Depends(get_db)):
 @router.get("/openings")
 def squad_openings_fragment(request: Request, db: Session = Depends(get_db)):
     """The squad's Openings section, loaded after the page (htmx). Never on the demo."""
+    if settings.demo_mode:
+        raise HTTPException(status_code=404)
     current_player = get_current_player(request, db)
     if current_player is None:
         return RedirectResponse(url="/login", status_code=303)
-    if settings.demo_mode:
-        raise HTTPException(status_code=404)
     payload = openings_page.team_payload(
         db, circle.own_account_ids(db, current_player.id), circle.circle_ids(db, current_player.id))
     return templates.TemplateResponse(request, "squad/_openings.html", {
