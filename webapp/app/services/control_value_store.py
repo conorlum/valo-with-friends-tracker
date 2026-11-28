@@ -639,7 +639,8 @@ def usage(db, asset_key, viewer_id) -> dict:
         for window in rec["windows"]:
             for area in window["areas"]:
                 for side in out:
-                    out[side].setdefault(window["key"], {}).setdefault(area, {"held": 0, "n": 0})
+                    for key in (window["key"], "any"):
+                        out[side].setdefault(key, {}).setdefault(area, {"held": 0, "n": 0})
     circle_set = set(members)
     for rec in decoded:
         for side in out:
@@ -647,8 +648,9 @@ def usage(db, asset_key, viewer_id) -> dict:
                 continue
             for window in rec["windows"]:
                 for area, holder in window["areas"].items():
-                    cell = out[side][window["key"]][area]
-                    cell["n"] += 1
-                    cell["held"] += 1 if holder == side else 0
+                    for key in (window["key"], "any"):      # "any" pools every (round, window), as values.py does
+                        cell = out[side][key][area]
+                        cell["n"] += 1
+                        cell["held"] += 1 if holder == side else 0
     _lru_put(_usage, cache_key, out, USAGE_CACHE_MAX)
     return out

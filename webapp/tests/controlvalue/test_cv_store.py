@@ -379,6 +379,25 @@ def test_usage_counts_only_rounds_with_a_circle_player_on_that_side(env):
     assert both["defense"]["pre:0"]["X"] == {"held": 2, "n": 2}
 
 
+def test_usage_any_pools_every_window_of_every_circle_round(env, monkeypatch):
+    s = seed(env.db, rounds=(1, 13))
+    store.condense_replay(env.factory, s.replay.id)
+    me = s.players[0].id
+    holders = [["attack", "defense"], ["attack", "attack", "defense"]]        # 2 windows, then 3
+    calls = []
+
+    def fake(data, states):
+        windows = holders[len(calls)]
+        calls.append(1)
+        return {"players": {"attack": [me], "defense": [me]},
+                "windows": [{"key": f"pre:{i}", "areas": {"X": h}} for i, h in enumerate(windows)]}
+
+    monkeypatch.setattr(record, "decode", fake)
+    got = store.usage(env.db, KEY, me)
+    assert got["attack"]["any"]["X"] == {"held": 3, "n": 5}
+    assert got["defense"]["any"]["X"] == {"held": 2, "n": 5}
+
+
 def test_usage_for_a_viewer_with_no_rounds_is_zeros(env):
     s = seed(env.db, rounds=(1, 13))
     store.condense_replay(env.factory, s.replay.id)

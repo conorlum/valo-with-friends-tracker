@@ -34,3 +34,4 @@
 {% else %}
 <p class="page-meta">No replay in {{ label }} has map control yet.</p>
 {% endif %}
+{% if not demo_mode %}<p class="page-meta"><a href="/control-value">Which areas are worth controlling</a></p>{% endif %}

@@ -14,7 +14,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from app.config import settings
 from app.db import get_db
 from app.maintenance import maintenance_middleware
-from app.routers import (accounts, auth, coach, deploy_admin, friends, gap_patterns, matches, players, plants,
+from app.routers import (accounts, auth, coach, control_value, deploy_admin, friends, gap_patterns, matches, players, plants,
                          replay_admin, replay_api, replays, sessions, site_stats, squad, util_page)
 from app.services.auth import get_current_player
 from app.services.site_health_web import SlowPageMiddleware, page_error_handler
@@ -93,6 +93,7 @@ app.include_router(friends.router)
 app.include_router(matches.router)
 app.include_router(players.router)
 app.include_router(plants.router)
+app.include_router(control_value.router)
 # Replays: every route 404s in demo mode (docs/replay-viewer-plan.md, decision 4).
 app.include_router(replay_admin.router)
 app.include_router(deploy_admin.router)

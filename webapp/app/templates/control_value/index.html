@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+
+{% block title %}Control value - {{ site_name }}{% endblock %}
+
+{% block content %}
+<h1>Which areas are worth controlling</h1>
+<p class="page-meta">Per map, how much a side's round-win chance goes with holding an area, from replays. {{ caveat }} Every figure shows its n.</p>
+
+<div class="card">
+  {% if maps %}
+  <table class="plants-index">
+    <thead><tr><th>Map</th><th>Rounds (n)</th><th>Matches (n)</th><th></th></tr></thead>
+    <tbody>
+      {% for m in maps %}
+      <tr>
+        <td><a href="/control-value/{{ m.map | urlencode }}{% if m.asset_key != m.map %}?layout={{ m.asset_key | urlencode }}{% endif %}">{{ m.asset_key }}</a></td>
+        <td>n={{ m.rounds }}</td>
+        <td>n={{ m.matches }}</td>
+        <td class="page-meta">{% if m.stale %}updating{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>no build yet</p>
+  {% endif %}
+</div>
+{% endblock %}
