@@ -136,6 +136,62 @@ def test_region_lookup_prefers_asset_key_and_memoises(monkeypatch):
     assert calls == ["Ascent_13_1"]
 
 
+UPU = 0.5  # uv per unit: 1 m = 100 * UPU = 50 uv
+
+
+def spawn_blob(slot_tracks):
+    return blob_with(slot_tracks)
+
+
+def spawn_opener(blob, slot=0):
+    return ex.round_openers(blob, region_of, uv_per_unit=UPU)[slot]["opener"], \
+        ex.round_openers(blob, region_of, uv_per_unit=UPU)[slot]["entered_at"]
+
+
+def test_revision_and_radius():
+    assert ex.OPENER_REVISION == 2
+    assert ex.SPAWN_RADIUS_M == 5.0
+
+
+def test_start_points():
+    blob = blob_with({0: [seg(0, 3, 4000)], 1: [seg(-2, 3, 4300)], 2: []})
+    pts = ex.start_points(blob)
+    assert pts["A"] == [(4000, 500)]
+    assert pts["B"] == [(4300, 500)]
+
+
+def test_own_start_area_is_spawn_even_in_a_nearby_region():
+    blob = blob_with({0: [seg(0, 3, 4000), seg(3, 10, 2000)]})
+    assert ex.round_openers(blob, region_of)[0]["opener"] == "B"  # no uv_per_unit: today's behaviour
+    assert spawn_opener(blob) == ("A", 3.0)
+
+
+def test_a_teammates_start_area_is_spawn_too():
+    blob = blob_with({0: [seg(0, 1, 4000), seg(1, 4, 4290), seg(4, 10, 2000)], 2: [seg(0, 10, 4300)]})
+    assert spawn_opener(blob) == ("A", 4.0)
+    alone = blob_with({0: [seg(0, 1, 4000), seg(1, 4, 4290), seg(4, 10, 2000)]})
+    assert spawn_opener(alone) == ("B", 1.0)
+
+
+def test_an_enemy_start_point_is_not_spawn():
+    blob = blob_with({0: [seg(0, 1, 100), seg(1, 4, 4290), seg(4, 10, 2000)], 1: [seg(0, 10, 4300)]})
+    assert spawn_opener(blob) == ("B", 1.0)
+
+
+def test_metres_conversion():
+    near = blob_with({0: [seg(0, 1, 4000), seg(1, 3, 4245), seg(3, 10, 2000)]})  # 245 uv = 4.9 m
+    far = blob_with({0: [seg(0, 1, 4000), seg(1, 3, 4255), seg(3, 10, 2000)]})  # 255 uv = 5.1 m
+    assert spawn_opener(near) == ("A", 3.0)
+    assert spawn_opener(far) == ("B", 1.0)
+
+
+def test_opener_in_spawn_behaves_like_a_super():
+    samples = [(0.0, 10, 0, None), (0.25, 10, 0, None), (0.5, 10, 0, None), (0.75, 10, 0, None),
+               (1.0, 3000, 0, None), (1.25, 3000, 0, None), (1.5, 3000, 0, None), (1.75, 3000, 0, None)]
+    assert ex.opener(samples, lambda u, v, z: "A" if u == 10 else "B", lambda u, v: u == 10) == ("B", 1.0)
+    assert ex.opener(samples, lambda u, v, z: "A" if u == 10 else "B") == ("A", 0.0)
+
+
 def test_round_openers():
     blob = blob_with({0: [seg(0, 3, 100), seg(3, 10, 2000)], 1: [seg(0, 10, 100)]},
                      kills=[{"t": 6.0, "killer": 0, "victim": 1}],

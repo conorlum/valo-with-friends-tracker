@@ -11,6 +11,7 @@ from app.models import Match
 from app.models.replay import ReplayPlayer, ReplayRound, ReplayRoundControl
 from app.openings import extract
 from app.replays import control_format as cf
+from app.replays.condense import load_maps
 from app.replays import db as replay_db
 from app.replays import format as fmt
 from app.replays import layouts
@@ -51,6 +52,17 @@ def _margin(summary: bytes | None, group: str) -> float | None:
         return None
 
 
+_UV_PER_UNIT: dict[str, float] | None = None
+
+
+def _uv_per_unit(map_name: str) -> float | None:
+    """uv per game unit for a map (app.services.replays._uv_per_unit's formula); the map table is read once."""
+    global _UV_PER_UNIT
+    if _UV_PER_UNIT is None:
+        _UV_PER_UNIT = {name: round(abs(m.x_mult) * fmt.UV_SCALE, 5) for name, m in load_maps().items()}
+    return _UV_PER_UNIT.get(map_name)
+
+
 def replay_rows(db, replay, painted_table, callout_table, stamp) -> list[dict]:
     """One dict per player per round, the `replay_openers` columns. [] unless the layout is ok and the replay is
     linked with a match. A round with no economy rows or a blob that will not decode is skipped."""
@@ -69,6 +81,7 @@ def replay_rows(db, replay, painted_table, callout_table, stamp) -> list[dict]:
     side_to_team = (replay.link_report or {}).get("side_to_team") or {}
     controls = _latest_control(db, replay.id)
     region_of = extract.region_lookup(asset_key, replay.map_name, painted_table, callout_table)
+    uv_per_unit = _uv_per_unit(replay.map_name)
     out: list[dict] = []
     blobs = db.query(ReplayRound.round_number, ReplayRound.data).filter(ReplayRound.replay_id == replay.id) \
         .order_by(ReplayRound.round_number)
@@ -84,7 +97,7 @@ def replay_rows(db, replay, painted_table, callout_table, stamp) -> list[dict]:
                 "team-2": economy_graphs._tier_for(team2_loadout, n)}
         sides = round_link(replay, groups, n)["sides"]
         fingerprint, summary = controls.get(n, (None, None))
-        openers = extract.round_openers(blob, region_of)
+        openers = extract.round_openers(blob, region_of, uv_per_unit)
         for slot, found in sorted(openers.items()):
             group = groups.get(slot)
             team = side_to_team.get(group)

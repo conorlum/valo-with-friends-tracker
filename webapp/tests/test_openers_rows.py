@@ -27,7 +27,9 @@ def fake_region(asset_key, map_name, painted, callouts):
 
 def blob_for():
     n = 3 * HZ
-    tracks = {str(s): [fmt.encode_segment(0.0, [2000 if s < 5 else 4000] * n, [500] * n, [0] * n)]
+    # one second at the start point (spawn), then out to a far region
+    m = HZ
+    tracks = {str(s): [fmt.encode_segment(0.0, [100] * m + [2000 if s < 5 else 4000] * (n - m), [500] * n, [0] * n)]
               for s in range(10)}
     return {"v": 1, "hz": HZ, "players": [{"slot": s, "agent": "X", "side": "A" if s < 5 else "B"}
                                           for s in range(10)],
@@ -99,6 +101,43 @@ def test_rows_have_the_exact_keys_and_link_fields(db):
     assert all(r["asset_key"] == "Ascent" and r["stamp"] == "stamp1" and r["recipe"] == "rcp" for r in out)
     assert {r["match_player_id"] for r in out} == {mp.id for mp in mps}
     assert {r["opener"] for r in out} == {"A", "B"}
+
+
+def _spy(monkeypatch):
+    seen = []
+    real = openers.extract.round_openers
+
+    def spy(blob, region_of, uv_per_unit=None):
+        seen.append(uv_per_unit)
+        return real(blob, region_of, uv_per_unit)
+    monkeypatch.setattr(openers.extract, "round_openers", spy)
+    monkeypatch.setattr(openers, "_UV_PER_UNIT", None)
+    return seen
+
+
+def test_a_known_map_passes_its_uv_per_unit(db, monkeypatch):
+    replay, _ = build(db)
+    seen = _spy(monkeypatch)
+    monkeypatch.setattr(openers, "load_maps", lambda: {"Ascent": type("M", (), {"x_mult": -0.0001})()})
+    rows(db, replay)
+    assert seen == [round(0.0001 * fmt.UV_SCALE, 5)] * 2
+
+
+def test_an_unknown_map_passes_none(db, monkeypatch):
+    replay, _ = build(db)
+    seen = _spy(monkeypatch)
+    monkeypatch.setattr(openers, "load_maps", lambda: {})
+    rows(db, replay)
+    assert seen == [None, None]
+
+
+def test_the_map_table_is_read_once(db, monkeypatch):
+    replay, _ = build(db)
+    _spy(monkeypatch)
+    calls = []
+    monkeypatch.setattr(openers, "load_maps", lambda: calls.append(1) or {})
+    rows(db, replay)
+    assert len(calls) == 1
 
 
 def test_round_type_follows_the_team_loadout(db):

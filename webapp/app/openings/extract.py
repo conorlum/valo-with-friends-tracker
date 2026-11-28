@@ -4,6 +4,7 @@ Pure: standard library plus the area table and the replay formats. Blob times ar
 """
 from __future__ import annotations
 
+import math
 from typing import Callable
 
 from app.coach import areas
@@ -14,7 +15,9 @@ CAP_S = 40.0
 HOLD_S = 1.0
 SPAWN_SUPERS = frozenset({"Attacker Side", "Defender Side"})
 SPAWN_LABEL = "Spawn"
-OPENER_REVISION = 1
+SPAWN_LABEL_IN_AREA = "\0spawn-area"  # internal run label for samples inside the team's start area
+SPAWN_RADIUS_M = 5.0
+OPENER_REVISION = 2
 
 _SAMPLE_EVERY = 4  # every 4th sample: 0.25 s at 16 Hz
 _MERGE_CAST_S = 0.5
@@ -85,8 +88,22 @@ def own_contact(blob: dict, slot: int) -> tuple[float, str]:
     return best
 
 
-def opener(samples, region_of) -> tuple[str | None, float | None]:
-    """The first non-spawn region held for at least HOLD_S: (label, entered_at); ("Spawn", None) if none."""
+def start_points(blob: dict) -> dict[str, list[tuple]]:
+    """{side group: [(u, v)]}: each player's first position at or after barrier drop. No samples, no point."""
+    out: dict[str, list[tuple]] = {}
+    for player in blob.get("players") or []:
+        group = player.get("side")
+        if group is None:
+            continue
+        samples = positions(blob, player["slot"])
+        if samples:
+            out.setdefault(group, []).append((samples[0][1], samples[0][2]))
+    return out
+
+
+def opener(samples, region_of, in_spawn=None) -> tuple[str | None, float | None]:
+    """The first non-spawn region held for at least HOLD_S: (label, entered_at); ("Spawn", None) if none.
+    A sample where `in_spawn(u, v)` is true counts as spawn, whatever region it is in."""
     kept = sorted((s for s in samples if 0 <= s[0] <= CAP_S), key=lambda s: s[0])
     if not kept:
         return None, None
@@ -95,6 +112,8 @@ def opener(samples, region_of) -> tuple[str | None, float | None]:
         label = region_of(u, v, z)
         if label is None:
             continue
+        if in_spawn is not None and in_spawn(u, v):
+            label = SPAWN_LABEL_IN_AREA
         if runs and runs[-1][0] == label:
             runs[-1][2] = t
         else:
@@ -108,7 +127,7 @@ def opener(samples, region_of) -> tuple[str | None, float | None]:
         else:
             merged.append(list(r))
     for label, first, _last in merged:
-        if label not in SPAWN_SUPERS:
+        if label not in SPAWN_SUPERS and label != SPAWN_LABEL_IN_AREA:
             return label, first
     return SPAWN_LABEL, None
 
@@ -156,11 +175,22 @@ def control_margin(summary: dict, group: str, sections=("r0", "r1")) -> float | 
     return net / (cells * seconds)
 
 
-def round_openers(blob: dict, region_of) -> dict[int, dict]:
+def _spawn_test(points, uv_per_unit):
+    limit_uv = SPAWN_RADIUS_M * 100.0 * uv_per_unit  # metres = uv / uv_per_unit / 100
+
+    def in_spawn(u, v):
+        return any(math.hypot(u - pu, v - pv) <= limit_uv for pu, pv in points)
+    return in_spawn
+
+
+def round_openers(blob: dict, region_of, uv_per_unit=None) -> dict[int, dict]:
     out = {}
+    starts = start_points(blob) if uv_per_unit else {}
     for player in blob.get("players") or []:
         slot = player["slot"]
-        label, entered = opener(positions(blob, slot), region_of)
+        points = starts.get(player.get("side"))
+        in_spawn = _spawn_test(points, uv_per_unit) if points else None
+        label, entered = opener(positions(blob, slot), region_of, in_spawn)
         contact_t, kind = own_contact(blob, slot)
         out[slot] = {"opener": label, "entered_at": entered, "contact_t": contact_t, "contact_kind": kind,
                      "first_duel": first_duel(blob, slot), "util_casts": util_casts(blob, slot, contact_t)}
