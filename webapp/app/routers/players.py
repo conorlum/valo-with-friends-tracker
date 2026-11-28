@@ -12,8 +12,9 @@ from app.config import settings
 from app.db import SessionLocal, get_db
 from app.models import AccountGroupMember, MatchPlayer, Player
 from app.models.replay import Replay
+from app.openings import model as opening_model
 from app.replays import layouts
-from app.services import postplant_page, postplant_stats, site_health, util_model
+from app.services import openings_page, postplant_page, postplant_stats, site_health, util_model
 from app.services.account_groups import (
     get_cached_group_views,
     group_fingerprint,
@@ -528,6 +529,27 @@ def player_postplant_fragment(
     sections = _postplant_sections(db, player, player_ids, agents)
     return templates.TemplateResponse(request, "players/_postplant.html", {
         "postplant_sections": sections, "postplant_note": POSTPLANT_NOTE,
+    })
+
+
+OPENINGS_FILTER_NOTE = "The role/agent filter doesn't apply to openings yet."
+
+
+@router.get("/{display_name}/openings")
+def player_openings_fragment(
+    request: Request, display_name: str, accounts: str | None = None, filter: str | None = None,
+    db: Session = Depends(get_db),
+):
+    """The Openings section, loaded after the page (htmx). Follows account groups (`accounts=all`); the
+    role/agent filter is not supported, so a set filter gets the unfiltered data and a note (D10)."""
+    if settings.demo_mode:
+        raise HTTPException(status_code=404)
+    player = get_player_or_404(db, display_name)
+    player_ids = _account_view(db, player, accounts).player_ids if accounts == "all" else None
+    payload = openings_page.person_payload(db, list(player_ids) if player_ids else [player.id])
+    return templates.TemplateResponse(request, "players/_openings.html", {
+        "cells": payload["cells"], "filter_note": OPENINGS_FILTER_NOTE if filter else None,
+        "min_rounds": opening_model.MIN_ROUNDS, "min_matches": opening_model.MIN_MATCHES,
     })
 
 

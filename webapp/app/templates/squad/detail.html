@@ -22,6 +22,13 @@
      hx-swap="innerHTML">
   <p class="page-meta htmx-indicator">Loading career stats&hellip;</p>
 </div>
+
+{% if not demo_mode %}
+<div id="openings-section"
+     hx-get="/squad/openings"
+     hx-trigger="load delay:1s"
+     hx-swap="innerHTML"></div>
+{% endif %}
 </div>
 
 <script>

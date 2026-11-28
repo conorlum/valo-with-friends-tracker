@@ -1,0 +1,47 @@
+{# The player page's Openings section. Expects `cells` (openings_page.person_payload) and `filter_note`. #}
+{% macro matters_line(name, m, unit) %}
+  {% if m is none %}
+  <li>{{ name }}: not enough rounds on both sides to say.</li>
+  {% elif not m["clear"] %}
+  <li>{{ name }}: no clear difference (n={{ m.n_split }} vs {{ m.n_other }}).</li>
+  {% else %}
+  <li>{{ name }}: {{ "%+.0f"|format(m.diff * 100) if unit == "pts" else "%+.1f"|format(m.diff) }}{{ " pts" if unit == "pts" else "" }}
+    (95% CI {{ "%+.0f"|format(m.lo * 100) if unit == "pts" else "%+.1f"|format(m.lo) }} to {{ "%+.0f"|format(m.hi * 100) if unit == "pts" else "%+.1f"|format(m.hi) }}, n={{ m.n_split }} vs {{ m.n_other }}).</li>
+  {% endif %}
+{% endmacro %}
+{% if cells or filter_note %}
+<section class="openings-section" data-openings>
+  <h2>Openings</h2>
+  {% if filter_note %}<p class="page-meta" data-filter-note>{{ filter_note }}</p>{% endif %}
+  {% for cell in cells %}
+  <div class="card" data-opening-cell="{{ cell.asset_key }}-{{ cell.side }}">
+    <h3>{{ cell.map }}, {{ cell.side }} <span class="page-meta">{{ cell.layout }} &middot; {{ cell.rounds }} rounds from {{ cell.matches }} matches</span></h3>
+    {% if not cell.eligible %}
+    <p class="page-meta" data-floor>Not enough rounds yet ({{ min_rounds }} from {{ min_matches }} matches)</p>
+    {% else %}
+    <ul>
+      {% for o in cell.openers %}
+      <li>{{ o.label }}: {{ "%.0f"|format(o.share * 100) }}% (n={{ o.n }}){% for link in o.links %} <a href="{{ link }}">example {{ loop.index }}</a>{% endfor %}</li>
+      {% endfor %}
+    </ul>
+    <p data-called>Called right {{ "%.0f"|format(cell.b_top1 * 100) }}% {% if cell.b_lo is not none and cell.b_hi is not none %}(95% CI {{ "%.0f"|format(cell.b_lo * 100) }}-{{ "%.0f"|format(cell.b_hi * 100) }}%) {% endif %}on matches it never saw; always-usual guess {{ "%.0f"|format(cell.a_top1 * 100) }}%</p>
+    <p class="page-meta">Entropy {{ "%.2f"|format(cell.entropy_bits) }} bits.
+      {% if cell.median_contact_t is not none %}Median time to first contact {{ "%.1f"|format(cell.median_contact_t) }} s.{% endif %}
+      {% if cell.median_util_casts is not none %}Median util in the opening {{ "%.1f"|format(cell.median_util_casts) }} casts.{% endif %}</p>
+    <p class="page-meta" data-details>Details: top-2 {{ "%.0f"|format(cell.b_top2 * 100) }}% (always-usual {{ "%.0f"|format(cell.a_top2 * 100) }}%), log loss {{ "%.2f"|format(cell.b_logloss) }} (always-usual {{ "%.2f"|format(cell.a_logloss) }}), Brier {{ "%.3f"|format(cell.b_brier) }} (always-usual {{ "%.3f"|format(cell.a_brier) }}).</p>
+    {% if cell.matters %}
+    <p>Does it matter?</p>
+    <ul data-matters>
+      {% for split, split_name in (("usual", "Usual opener vs other"), ("called", "Called right vs wrong")) %}
+      {% set group = cell.matters[split] %}
+      {{ matters_line(split_name ~ ", round win", group.win, "pts") }}
+      {{ matters_line(split_name ~ ", first duel", group.duel, "pts") }}
+      {{ matters_line(split_name ~ ", Impact", group.impact, "impact") }}
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% endif %}
+  </div>
+  {% endfor %}
+</section>
+{% endif %}

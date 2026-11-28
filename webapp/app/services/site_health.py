@@ -70,6 +70,8 @@ PAGE_ROUTES = {
     "/players/{display_name}": "page",
     "/players/{display_name}/career": "not_page",
     "/players/{display_name}/postplant": "not_page",
+    "/players/{display_name}/openings": "not_page",
+    "/squad/openings": "not_page",
     "/players/{display_name}/recent-matches": "not_page",
     "/replays": "page",
     "/replays/areas/{map_name}.json": "not_page",

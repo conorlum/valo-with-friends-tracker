@@ -1,0 +1,29 @@
+{# The /squad Openings section. Expects `cells` (openings_page.team_payload). Regions and counts only: no names. #}
+{% if cells %}
+<section class="openings-section" data-openings>
+  <h2>Openings</h2>
+  {% for cell in cells %}
+  <div class="card" data-opening-cell="{{ cell.asset_key }}-{{ cell.side }}">
+    <h3>{{ cell.map }}, {{ cell.side }} <span class="page-meta">{{ cell.layout }} &middot; {{ cell.rounds }} rounds from {{ cell.matches }} matches</span></h3>
+    {% if not cell.eligible %}
+    <p class="page-meta" data-floor>Not enough rounds yet ({{ min_rounds }} from {{ min_matches }} matches)</p>
+    {% else %}
+    <ul>
+      {% for d in cell.defaults[:3] %}
+      <li>{{ d.label }}: {{ d.n }} rounds</li>
+      {% endfor %}
+    </ul>
+    {% if cell.repeat_share is not none %}<p class="page-meta">Same default as the round before: {{ "%.0f"|format(cell.repeat_share * 100) }}% of rounds.</p>{% endif %}
+    <p data-called>Called right {{ "%.0f"|format(cell.b_top1 * 100) }}% {% if cell.b_lo is not none and cell.b_hi is not none %}(95% CI {{ "%.0f"|format(cell.b_lo * 100) }}-{{ "%.0f"|format(cell.b_hi * 100) }}%) {% endif %}on matches it never saw; always-usual guess {{ "%.0f"|format(cell.a_top1 * 100) }}%</p>
+    <p class="page-meta" data-details>Details: top-2 {{ "%.0f"|format(cell.b_top2 * 100) }}% (always-usual {{ "%.0f"|format(cell.a_top2 * 100) }}%), log loss {{ "%.2f"|format(cell.b_logloss) }} (always-usual {{ "%.2f"|format(cell.a_logloss) }}), Brier {{ "%.3f"|format(cell.b_brier) }} (always-usual {{ "%.3f"|format(cell.a_brier) }}).</p>
+    {% if cell.called_per_round is not none %}<p class="page-meta">Friends' openers called per round: {{ "%.1f"|format(cell.called_per_round) }} ({{ cell.friends_called }} of {{ cell.friends_predicted }} calls right).</p>{% endif %}
+    {% if cell.ahead_share is not none %}
+    <p data-control>Ahead on map control in the first 20 s in {{ "%.0f"|format(cell.ahead_share * 100) }}% of rounds;
+      {% if cell.ahead and cell.behind %}win % ahead {{ "%.0f"|format(cell.ahead.rate * 100) }}% ({% if cell.ahead.lo is not none and cell.ahead.hi is not none %}95% CI {{ "%.0f"|format(cell.ahead.lo * 100) }}-{{ "%.0f"|format(cell.ahead.hi * 100) }}%, {% endif %}n={{ cell.ahead.n }}) vs behind {{ "%.0f"|format(cell.behind.rate * 100) }}% ({% if cell.behind.lo is not none and cell.behind.hi is not none %}95% CI {{ "%.0f"|format(cell.behind.lo * 100) }}-{{ "%.0f"|format(cell.behind.hi * 100) }}%, {% endif %}n={{ cell.behind.n }}).
+      {% else %}not enough rounds ahead and behind to compare win %.{% endif %}</p>
+    {% endif %}
+    {% endif %}
+  </div>
+  {% endfor %}
+</section>
+{% endif %}

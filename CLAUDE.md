@@ -361,6 +361,20 @@ Everyone or Friends, Hold or Retake, filtered by layout, site and named plant sp
   and `?filter=`. A side shows only with >= 20 replay post-plants; per map/site/side rows show from 8.
 - After merge, once the gap re-run has caught up, open `/plants/Sunset/postplant` and a tracked player's page.
 
+### Openings
+
+How predictable a player's (and the squad's) opening is on each map and side, from linked replays. Never on the demo.
+
+- Table `replay_round_openers` (migration `0039`, `app/models/replay_opener.py`), filled by the background sweep
+  `app/services/opener_sweep.py` (loop `LOOP_NAME` "openers"). A row is restamped when the opener revision, the
+  map paint, the layouts, the recipe, the replay's link or the control fingerprint changes.
+- Page data is `app/services/openings_page.py` (`person_payload`, `team_payload`) over `app/openings/cells.py`.
+  Two fragments, both loaded after the page: `/players/{display_name}/openings` (honours `?accounts=all`; the
+  role/agent filter isn't supported, so a set filter gets unfiltered data and a note) and `/squad/openings`
+  (the viewer's circle; regions and counts only, no names). Both 404 on the demo, and neither placeholder is
+  rendered there.
+- Measure with `scripts/predictability.py measure`, through `scripts/with_friends_db.py --read-only`.
+
 ### Running the webapp locally
 
 ```
@@ -382,7 +396,7 @@ See `docs/testing.md` for prerequisites, required CI lanes, and the coverage-aud
 
 **Which tests a change needs:** `python scripts/test_catalog.py plan --git` (or `plan <paths>`) names the suites
 from `tests/suites.toml` that guard the changed files, with each lane's estimated time and command; `run --git`
-runs them and reports each suite against its estimate; `list` describes all 26 suites. A new test file or app
+runs them and reports each suite against its estimate; `list` describes all 27 suites. A new test file or app
 module goes into `tests/suites.toml` (`check`, run by `tests/test_test_catalog.py`, fails otherwise).
 
 | Lane | Arguments after `-m pytest` |
