@@ -13,7 +13,7 @@ including any name field, is dropped and never reaches the HTML or the embedded 
   site          site letter
   t_ref         seconds into the round: the take's start for take, dry, split and via_zone cards. A fake card has
                 no take and a miss card has no take on the planted site, so they carry a time instead (the first cast
-                of the fake, the first entry of the miss). The viewer link is at `max(0, t_ref - 8)`.
+                of the fake, the plant of the miss). The viewer link is at `max(0, t_ref - 8)`.
   t_end         seconds, end of the take (optional; None keeps every sample after the window start)
   region_cells  site region: flat indices `v * 128 + u` on the 128 x 128 choke grid (`execute_detect.cell128`,
                 u, v being on the 0..10000 scale, so one cell is 10000 / 128 units wide)
@@ -24,6 +24,11 @@ including any name field, is dropped and never reaches the HTML or the embedded 
   util          take util spots: [{"kind": str, "t": seconds, "u": number, "v": number}]
   numbers       {"flash_leads": [s], "smoke_leads": [s], "spread": s or {"first_to_second", "first_to_third"},
                  "util_count": int, "planted": bool, "won": bool, "state": "5v4"}
+  entrants      counted entrants: [{"label": str, "t": seconds, "via": "zone" or the choke's name}] (optional)
+  split_gap     seconds between the first entries through two entrances (optional)
+  t_plant       plant time in seconds (optional; a miss card is anchored on it)
+  take_site, take_start   a fake card only: the take that made it a fake (site letter, start in seconds)
+Answers and notes persist in the browser's localStorage (try/catch-wrapped) and are restored on load.
 
 Units: paths and util spots are (u, v) on the 0..10000 scale, as replay tracks and util casts use. The minimap PNG
 covers that whole square and is never rotated (as on the peek page), so a point is drawn at
@@ -49,6 +54,7 @@ KINDS = ("take", "dry", "split", "fake", "miss", "via_zone")
 LEAD_S = 8.0
 THIN_S = 0.25
 DEFAULT_IMG_DIR = Path(__file__).resolve().parents[1] / "app" / "static" / "img" / "maps"
+PLAYER_COLORS = ("#55d9ff", "#a6ff7a", "#ff7ad9", "#ffe066", "#ffffff")     # path colour of the i-th player
 _SAFE_NAME = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -89,7 +95,16 @@ def _clean(card) -> dict:
                  for u in card.get("util") or ()],
         "numbers": {k: v for k, v in (card.get("numbers") or {}).items()
                     if k in ("flash_leads", "smoke_leads", "spread", "util_count", "planted", "won", "state")},
+        "entrants": [{"label": str(e["label"]), "t": float(e["t"]), "via": str(e["via"])}
+                     for e in card.get("entrants") or ()],
+        "split_gap": _opt_float(card.get("split_gap")), "t_plant": _opt_float(card.get("t_plant")),
+        "take_site": None if card.get("take_site") is None else str(card["take_site"]),
+        "take_start": _opt_float(card.get("take_start")),
     }
+
+
+def _opt_float(v):
+    return None if v is None else float(v)
 
 
 def _fmt(v):
@@ -109,11 +124,42 @@ def _numbers_line(n: dict) -> str:
     return " · ".join(parts)
 
 
+def _colored(c: dict, label: str) -> str:
+    """The label in the colour of that player's path (the player's place in the card's player list)."""
+    labels = [p["label"] for p in c["players"]]
+    if label not in labels:
+        return escape(label)
+    colour = PLAYER_COLORS[labels.index(label) % len(PLAYER_COLORS)]
+    return f'<span style="color:{colour}">{escape(label)}</span>'
+
+
+def _times_line(c: dict) -> str:
+    """What the detection is, in seconds into the round: the take's window, or the fake's cast and take, or the plant."""
+    if c["kind"] == "fake":
+        parts = [f"first cast at {_fmt(c['t_ref'])} s"]
+        if c["take_site"] is not None:
+            parts.append(f"take on {c['take_site']} site from {_fmt(c['take_start'])} s"
+                         if c["take_start"] is not None else f"take on {c['take_site']} site")
+    elif c["kind"] == "miss":
+        parts = [f"window {_fmt(max(0.0, c['t_ref'] - LEAD_S))} to {_fmt(c['t_end'])} s"] if c["t_end"] is not None else []
+    else:
+        parts = [f"start {_fmt(c['t_ref'])} s"] + ([f"end {_fmt(c['t_end'])} s"] if c["t_end"] is not None else [])
+    if c["split_gap"] is not None:
+        parts.append(f"split gap {_fmt(c['split_gap'])} s")
+    if c["t_plant"] is not None:
+        parts.append(f"plant at {_fmt(c['t_plant'])} s")
+    return " · ".join(parts)
+
+
 def _article(c: dict) -> str:
-    who = ", ".join(p["label"] for p in c["players"]) or "no attackers"
+    who = ", ".join(_colored(c, p["label"]) for p in c["players"]) or "no attackers"
     shown = f"{c['kind'].replace('_', ' ')} · {c['asset'] or 'unknown map'} · {c['site']} site · round {c['round']}"
+    entrants = "".join(f"<li>{_colored(c, e['label'])} enters at {_fmt(e['t'])} s via {escape(e['via'])}</li>"
+                       for e in c["entrants"])
     return (f'<article data-kind="{escape(c["kind"], quote=True)}" data-key="{escape(c["key"], quote=True)}">'
-            f'<h3>{escape(shown)}</h3><p>{escape(who)}</p><p>{escape(_numbers_line(c["numbers"]))}</p>'
+            f'<h3>{escape(shown)}</h3><p class="who">{who}</p><p>{escape(_times_line(c))}</p>'
+            + (f'<ul class="entrants">{entrants}</ul>' if entrants else "")
+            + f'<p>{escape(_numbers_line(c["numbers"]))}</p>'
             '<canvas width="320" height="320" aria-label="Minimap with site region, entrances, paths and util">'
             '</canvas>'
             f'<p><a href="{escape(c["viewer_url"], quote=True)}" target="_blank" rel="noopener noreferrer">'
@@ -155,7 +201,8 @@ def build_page(cards, out, per_kind=8, seed=0, img_dir=None) -> Path:
                         f'<div class="cards">{"".join(_article(c) for c in group)}</div></section>')
     notice = (f'<p>Missing minimap images (drawn without a background): {escape(", ".join(missing))}</p>'
               if missing else "")
-    data = json.dumps({"cards": chosen, "kinds": list(KINDS)}, ensure_ascii=False, allow_nan=False)
+    data = json.dumps({"cards": chosen, "kinds": list(KINDS), "colors": list(PLAYER_COLORS)},
+                      ensure_ascii=False, allow_nan=False)
     data = data.replace("<", "\\u003c")
     js = Path(__file__).with_name("execute_page.js").read_text(encoding="utf-8").replace("</script", "<\\/script")
     html = ('<!doctype html><html lang="en"><meta charset="utf-8">'
@@ -165,7 +212,8 @@ def build_page(cards, out, per_kind=8, seed=0, img_dir=None) -> Path:
             'border-radius:8px}canvas{background:#0a1018}button,input{padding:6px;margin:3px}'
             '</style><body><h1>Execute check</h1>'
             '<p>Mark each detection Right or Wrong. Blue region: the site; orange: entrance chokes; lines: the '
-            'attackers from 8 s before the start; dots: util casts.</p>'
+            'attackers from 8 s before the start, each name in the colour of its line; dots: util casts. Answers and '
+            'notes are kept in this browser and restored when the page is reopened.</p>'
             '<button id="export" type="button">Export answers</button>'
             '<p id="answer-count" aria-live="polite"></p>' + notice + "".join(sections)
             + f'<script id="check-data" type="application/json">{data}</script><script>{js}</script></body></html>\n')

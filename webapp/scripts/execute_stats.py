@@ -13,7 +13,9 @@ none written except `p_plant_state`, which `expected_plant` adds):
   state         man-advantage state at the take's start, e.g. "5v4" (`execute_measures.outcome` "state")
   planted, won  bools (`outcome`)
   p_start, p_take, p_end, dp   win chance before the util window, at the start, at the end, and the change; each None
-                without a win model (`outcome`)
+                without a win model (`outcome`). dp is reported per group x map x site (median, mean) and as a third
+                row of each measure's comparison (mean dp per half, difference, same bootstrap interval)
+  kills, deaths attackers' kills and deaths over the take (`outcome`); medians in the summaries, columns in the CSV
   flash_leads   `execute_measures.flash_leads` rows: {"lead", "pop_known", "blinded"}
   smoke         `execute_measures.smoke_timing` rows: {"lead", "faded"}
   spread        `execute_measures.spread` dict: {"first_to_second", "first_to_third"}
@@ -75,6 +77,11 @@ def _num(v) -> str:
 def _med(values):
     values = [v for v in values if v is not None]
     return median(values) if values else None
+
+
+def _mean_of(values):
+    values = [v for v in values if v is not None]
+    return mean(values) if values else None
 
 
 # ---------------------------------------------------------------- measures
@@ -190,7 +197,7 @@ def compare(rows, measure, group) -> dict:
     result = {"measure": measure["name"], "group": group, "n": len(eligible), "split": None}
     if not eligible:
         empty = _residual_comparison([], lambda r: False, lambda r: 0.0)
-        return {**result, "plant": empty, "win": dict(empty)}
+        return {**result, "plant": empty, "win": dict(empty), "dp": dict(empty)}
     if measure["kind"] == "bool":
         split = False
         high = lambda r: bool(value(r))
@@ -202,6 +209,8 @@ def compare(rows, measure, group) -> dict:
     win_rows = [r for r in eligible if r.get("p_take") is not None]
     result["plant"] = _residual_comparison(plant_rows, high, lambda r: int(bool(r["planted"])) - r["p_plant_state"])
     result["win"] = _residual_comparison(win_rows, high, lambda r: int(bool(r["won"])) - r["p_take"])
+    dp_rows = [r for r in eligible if r.get("dp") is not None]
+    result["dp"] = _residual_comparison(dp_rows, high, lambda r: r["dp"])
     return result
 
 
@@ -230,6 +239,10 @@ def summaries(rows) -> list[dict]:
                     "spread_first_third_median": _med((r.get("spread") or {}).get("first_to_third") for r in cell),
                     "util_count_median": _med(r.get("util_count") for r in cell),
                     "payoff_median": _med(r.get("payoff") for r in cell),
+                    "dp_median": _med(r.get("dp") for r in cell),
+                    "dp_mean": _mean_of(r.get("dp") for r in cell),
+                    "kills_median": _med(r.get("kills") for r in cell),
+                    "deaths_median": _med(r.get("deaths") for r in cell),
                     "split_gap_median": _med(r.get("split_gap") for r in cell),
                     "smoke_faded_share": _share(_smoke_faded(r) for r in cell),
                     "flash_within_half_s_share": _share(_flash_near(r) for r in cell),
@@ -278,7 +291,8 @@ def write_report(out, rows, fakes, misses, coverage, entrance_table, model_note)
     path = clutch_stats._output(out) / "report.md"
     have_p = any(r.get("p_take") is not None for r in rows)
     lines = ["## Coverage", "", *_coverage_lines(coverage), "",
-             f"Takes measured: {len(rows)}. Fake sites (a site with a cast and no take): {len(fakes)}. "
+             f"Takes measured: {len(rows)}. Fake sites (a counted attacking cast on a site with no take, followed "
+             f"within 20 s by a take on another site): {len(fakes)}. "
              f"Rounds planted on a site with no take: {len(misses)}.", "", "## Win model", "", _text(model_note), ""]
     if not have_p:
         lines.extend(["There is no win model for these rows: win residuals are empty.", ""])
@@ -289,27 +303,32 @@ def write_report(out, rows, fakes, misses, coverage, entrance_table, model_note)
     lines.extend(["## Summaries", ""])
     _table(lines, ["Group", "Map", "Site", "n", "Flash lead", "Flash lead (blinded)", "Flash within 0.5 s share",
                    "Smoke lead", "Smoke faded share", "Spread 1-2", "Spread 1-3", "Util count", "Payoff",
-                   "Split gap", "Plant rate", "Win rate", "Dry share", "Split share"],
+                   "Split gap", "Kills median", "Deaths median", "dp median", "dp mean", "Plant rate", "Win rate",
+                   "Dry share", "Split share"],
            [(s["group"], s["asset"], s["site"], s["n"], _num(s["flash_lead_median"]),
              _num(s["flash_lead_blinded_median"]), _num(s["flash_within_half_s_share"]),
              _num(s["smoke_lead_median"]), _num(s["smoke_faded_share"]),
              _num(s["spread_first_second_median"]), _num(s["spread_first_third_median"]),
              _num(s["util_count_median"]), _num(s["payoff_median"]), _num(s["split_gap_median"]),
+             _num(s["kills_median"]), _num(s["deaths_median"]), _num(s["dp_median"]), _num(s["dp_mean"]),
              _num(s["plant_rate"]), _num(s["win_rate"]), _num(s["dry_share"]), _num(s["split_share"]))
             for s in summaries(rows)])
     lines.extend(["## Measures", "",
                   "Difference = lower half minus upper half of the measure (median split, ties in the lower half; "
                   "a binary measure by value). Plant residual = planted minus the plant rate of takes in the same "
-                  f"man-advantage state in other matches; win residual = won minus p_take. 95% intervals resample "
+                  f"man-advantage state in other matches; win residual = won minus p_take; dp = the stored win "
+                  f"model's win-chance change over the take (rows without it are left out; its means are of dp "
+                  f"itself, not a residual). 95% intervals resample "
                   f"whole matches (1000 draws, seed 0). A half under {MIN_HALF} takes shows n and no interval.", ""])
     for m in MEASURES:
         for group in GROUPS:
             c = compare(rows, m, group)
             lines.extend([f"### {m['name']} / {group}", "", f"n {c['n']}, split {_num(c['split'])}", ""])
-            _table(lines, ["Residual", "n", "Lower n", "Upper n", "Lower mean", "Upper mean", "Difference",
+            _table(lines, ["Outcome", "n", "Lower n", "Upper n", "Lower mean", "Upper mean", "Difference",
                            "95% interval"],
                    [(k, c[k]["n"], c[k]["lower_n"], c[k]["upper_n"], _num(c[k]["lower_mean"]),
-                     _num(c[k]["upper_mean"]), _num(c[k]["difference"]), _ci(c[k])) for k in ("plant", "win")])
+                     _num(c[k]["upper_mean"]), _num(c[k]["difference"]), _ci(c[k]))
+                    for k in ("plant", "win", "dp")])
     text = "\n".join(lines)
     found = banned_words(text)
     if found:
@@ -319,7 +338,7 @@ def write_report(out, rows, fakes, misses, coverage, entrance_table, model_note)
 
 
 CSV_FIELDS = ["match_id", "uuid", "round", "asset", "site", "group", "labels", "state", "planted", "won",
-              "p_start", "p_take", "p_end", "dp", "n_entrants", "via_zone_entrants", "p_plant_state"]
+              "p_start", "p_take", "p_end", "dp", "kills", "deaths", "n_entrants", "via_zone_entrants", "p_plant_state"]
 
 
 def write_csv(out, rows):

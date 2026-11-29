@@ -172,6 +172,68 @@ def test_no_win_model_text_comes_before_entrances(tmp_path, monkeypatch):
     assert text.index("## Coverage") < text.index("no win model")
 
 
+def dp_rows():
+    rows = compare_rows()
+    for r in rows:
+        low = r["flash_leads"][0]["lead"] < 1
+        r["dp"] = 0.3 if low else 0.1
+        r["kills"], r["deaths"] = (2, 1) if low else (4, 3)
+    return rows
+
+
+def test_compare_has_a_dp_row_with_the_same_interval():
+    rows = dp_rows()
+    result = es.compare(rows, "flash_lead", "friends")
+    dp = result["dp"]
+    assert dp["lower_mean"] == pytest.approx(0.3) and dp["upper_mean"] == pytest.approx(0.1)
+    assert dp["difference"] == pytest.approx(0.2)
+    assert dp["status"] == "estimated" and dp["lower_n"] == 30 and dp["upper_n"] == 30
+    lo, hi = dp["interval"]
+    assert lo <= dp["difference"] <= hi
+
+
+def test_compare_dp_skips_rows_without_dp():
+    rows = dp_rows()
+    for r in rows:
+        r["dp"] = None
+    result = es.compare(rows, "flash_lead", "friends")
+    assert result["dp"]["n"] == 0 and result["dp"]["difference"] is None
+    assert es.compare([], "flash_lead", "friends")["dp"]["n"] == 0
+
+
+def test_summaries_and_csv_carry_dp_kills_and_deaths(tmp_path, monkeypatch):
+    rows = dp_rows()
+    s = es.summaries(rows)[0]
+    assert s["dp_median"] == pytest.approx(0.2) and s["dp_mean"] == pytest.approx(0.2)
+    assert s["kills_median"] == 3 and s["deaths_median"] == 2
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    coverage, table = fake_inputs(rows)
+    text = Path(es.write_report(tmp_path / "o", rows, [], [], coverage, table, "n")).read_text(encoding="utf-8")
+    assert "dp median" in text and "dp mean" in text and "Kills median" in text and "Deaths median" in text
+    assert "| dp |" in text
+    with open(es.write_csv(tmp_path / "o", rows), encoding="utf-8", newline="") as f:
+        first = next(csv.DictReader(f))
+    assert first["kills"] and first["deaths"] and first["dp"]
+
+
+def test_summaries_without_a_model_leave_dp_empty():
+    rows = compare_rows()
+    for r in rows:
+        r["dp"] = None
+    s = es.summaries(rows)[0]
+    assert s["dp_median"] is None and s["dp_mean"] is None
+
+
+def test_fake_line_states_the_full_rule(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    rows = compare_rows()
+    coverage, table = fake_inputs(rows)
+    text = Path(es.write_report(tmp_path / "o", rows, [], [], coverage, table, "n")).read_text(encoding="utf-8")
+    assert "a counted attacking cast on a site with no take" in text
+    assert "within 20 s by a take on another site" in text
+    assert "a site with a cast and no take" not in text
+
+
 def test_output_outside_temp_refused(tmp_path, monkeypatch):
     rows = compare_rows()
     coverage, table = fake_inputs(rows)

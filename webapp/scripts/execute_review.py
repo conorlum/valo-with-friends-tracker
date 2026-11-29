@@ -17,7 +17,16 @@ score prints, per kind of card, how often the answers file marked it right.
 seed-sites tags the entrance chokes of every map in the cache: for each site, the chokes an attacker last stood in
 just before first reaching it (at least 10% of arrivals). It prints what it sets and writes only the `site` field of
 the chokes files in --chokes-dir (default the repo's app/static/data/control), and only when every map's asset_hash
-is unchanged by the edit. With --dry-run it writes nothing.
+is unchanged by the edit. With --dry-run it writes nothing. Without --dry-run it refuses to write (exit 1) when any
+replay or round failed, or when --limit or --uuids narrowed the run: a set site is never changed by a later run, so
+only a full, clean run may set one.
+
+The win model is read at `run` only: the probabilities, dp and the model note are computed then and saved (takes.jsonl,
+coverage.json), and `report` reuses them. To use a new model, run again.
+
+Every cached response (the replay list, each replay's page data, each round blob, util.json) is kept and reused: new
+replays and recomputed util appear only after deleting the --cache folder (default <system temp>/valo-peeks/cache,
+which peek_probe shares).
 
 Everything is keyed by the replay's asset, never by the blob's map name. Raw cached pages stay in temp; exported
 rows contain roster names, numbered strangers and no opponent names.
@@ -59,10 +68,21 @@ probe = clutch_review._load_probe()
 STATUSES = ("measured", "skipped", "failed")
 _PREP = {}
 CARD_WINDOW_S = detect.FAKE_WINDOW_S
+MISS_AFTER_S = 3.0          # a miss card ends this long after the plant
 
 
 class Skipped(Exception):
     """A replay that cannot be measured for a named reason (not a failure)."""
+
+
+class InputError(Exception):
+    """A bad input file (a choke with a site its map lacks): the message names the choke, site and file, never a
+    player, so it is printed and recorded whole."""
+
+
+def _why(exc):
+    """The text recorded for a failure: an InputError's own message, else the type (probe._error)."""
+    return str(exc) if isinstance(exc, InputError) else probe._error(exc)
 
 
 def site_callouts(asset):
@@ -213,7 +233,10 @@ def _prepare(asset, task):
     if chokes is None:
         raise Skipped("no_chokes")
     live = [c for c in chokes if not c.deleted]
-    entrances = detect.entrances(chokes, regions.sites)
+    try:
+        entrances = detect.entrances(chokes, regions.sites)
+    except ValueError as exc:
+        raise InputError(f"{exc} (in {asset}.chokes.json)") from exc
     names = {site: [c.name for c in sorted(live, key=lambda c: c.id) if c.site == site] for site in regions.sites}
     prep = {"uv_per_unit": geo.uv_per_unit, "regions": regions, "entrances": entrances,
             "cell_index": detect._cell_index({c.id: set(c.cells) for c in live}),
@@ -249,13 +272,28 @@ def _final_deaths(view, attackers, t_decided):
     return out
 
 
-def _card(kind, ctx, n, site, t_ref, t_end, prep, players, util, numbers):
+def _card(kind, ctx, n, site, t_ref, t_end, prep, players, util, numbers, **extra):
+    """`extra`: entrants, split_gap, t_plant, take_site, take_start (see execute_page's card keys)."""
     start = max(0.0, t_ref - xpage.LEAD_S)
     return {"kind": kind, "uuid": ctx["match"]["uuid"], "round": n, "asset": ctx["match"]["asset"], "site": site,
             "t_ref": t_ref, "t_end": t_end, "region_cells": prep["region_cells"].get(site, []),
             "chokes": prep["site_chokes"].get(site, []),
             "players": [{"label": label, "path": xpage._thin(path, start, t_end)} for label, path in players],
-            "util": util, "numbers": numbers}
+            "util": util, "numbers": numbers, **extra}
+
+
+def _entrants(site, prep, rows):
+    """Card entrants [{"label", "t", "via"}] by entry time; via is the choke's name, or "zone" when no entrance was
+    crossed. `rows` are (label, t, via) with via a choke id or "zone"."""
+    names = {c["id"]: c["label"] for c in prep["site_chokes"].get(site, [])}
+    return [{"label": label, "t": t, "via": names.get(via, f"choke {via}") if via != "zone" else "zone"}
+            for label, t, via in sorted(rows, key=lambda r: r[1])]
+
+
+def _in_window(casts, t_ref, t_end):
+    """The casts landing inside a card's window (from `LEAD_S` before t_ref to t_end)."""
+    start = max(0.0, t_ref - xpage.LEAD_S)
+    return [c for c in casts if start - 1e-9 <= detect._landed(c) <= t_end + 1e-9]
 
 
 def _spots(casts):
@@ -334,22 +372,32 @@ def _measure_round(task, ctx, n, blob, prep, util_round, result):
         wanted = ["take"] + [k for k, on in (("dry", cls["dry"]), ("split", cls["split"]),
                                              ("via_zone", any(e["via"] == "zone" for e in take["entrants"]))) if on]
         for kind in wanted:
-            result["cards"].append(_card(kind, ctx, n, take["site"], take["start"], take["end"], prep, everyone,
-                                         _spots(tu), numbers))
+            result["cards"].append(_card(
+                kind, ctx, n, take["site"], take["start"], take["end"], prep, everyone, _spots(tu), numbers,
+                entrants=_entrants(take["site"], prep, [(labels[e["slot"]], e["t"], e["via"])
+                                                        for e in take["entrants"]]),
+                split_gap=cls["split_gap"], t_plant=t_plant if outcome["planted"] else None))
     for fake in detect.fakes(casts, takes, sites=regions.sites):
         result["fakes"].append({**base, **fake})
-        here = [c for c in casts if detect._counted_attack(c) and c.get("area") == fake["site"]]
-        result["cards"].append(_card("fake", ctx, n, fake["site"], fake["t"], fake["t"] + CARD_WINDOW_S, prep,
+        t_end = fake["t"] + CARD_WINDOW_S
+        here = _in_window([c for c in casts if detect._counted_attack(c) and c.get("area") == fake["site"]],
+                          fake["t"], t_end)
+        result["cards"].append(_card("fake", ctx, n, fake["site"], fake["t"], t_end, prep,
                                      everyone, _spots(here), {"planted": plant_site == fake["site"],
-                                                              "won": winner_side == "attack"}))
+                                                              "won": winner_side == "attack"},
+                                     take_site=fake["take_site"], take_start=fake["take_start"]))
     miss = detect.misses(plant_site, takes, entries_by_slot)
     if miss is not None:
         entries = sorted(({"label": labels[s], "t": e["t"], "via": e["via"]} for s, e in miss["entries"].items()),
                          key=lambda e: e["t"])
         result["misses"].append({**base, "site": miss["site"], "entries": entries})
-        t_ref = entries[0]["t"] if entries else (t_plant if t_plant is not None else 0.0)
-        result["cards"].append(_card("miss", ctx, n, miss["site"], t_ref, t_ref + CARD_WINDOW_S, prep, everyone, [],
-                                     {"planted": True, "won": winner_side == "attack"}))
+        # the card shows the plant itself: it can come long after the first entry
+        t_ref = t_plant if t_plant is not None else (entries[0]["t"] if entries else 0.0)
+        result["cards"].append(_card("miss", ctx, n, miss["site"], t_ref, t_ref + MISS_AFTER_S, prep, everyone, [],
+                                     {"planted": True, "won": winner_side == "attack"},
+                                     entrants=_entrants(miss["site"], prep, [(e["label"], e["t"], e["via"])
+                                                                             for e in entries]),
+                                     t_plant=t_plant))
 
 
 def _decode_util(raw):
@@ -364,8 +412,8 @@ def compute_match(task):
     blobs = {}
 
     def fail_all(exc):
-        result["round_status"] = [_record(uuid, "failed", n, probe._error(exc)) for n in task["rounds"]]
-        result["error"] = probe._error(exc)
+        result["round_status"] = [_record(uuid, "failed", n, _why(exc)) for n in task["rounds"]]
+        result["error"] = _why(exc)
         return result
 
     try:
@@ -455,10 +503,11 @@ def _model_note(model):
             f"cells={len(model.get('cells') or ())}.")
 
 
-def _analyse(out, rows, fakes, misses, coverage, model):
+def _analyse(out, rows, fakes, misses, coverage):
+    """The model note is the one saved in coverage.json at `run`: the probabilities were computed with that model."""
     xstats.expected_plant(rows)
     xstats.write_report(out, rows, fakes, misses, coverage, coverage.get("entrance_table") or [],
-                        _model_note(model))
+                        coverage.get("model_note") or "No model note was saved with these rows.")
     xstats.write_csv(out, rows)
 
 
@@ -474,10 +523,11 @@ def _run(args, out):
     tasks = _fetch_matches(args, coverage)
     merged, sites = _gather(tasks, _compute(tasks, args.jobs), coverage)
     coverage["entrance_table"] = _entrance_table(sites, merged["entries"])
+    coverage["model_note"] = _model_note(args.model)
     _write_json(out / "coverage.json", coverage)
     for name in ("takes", "fakes", "misses", "cards"):
         _write_rows(out / f"{name}.jsonl", merged["rows" if name == "takes" else name])
-    _analyse(out, merged["rows"], merged["fakes"], merged["misses"], coverage, args.model)
+    _analyse(out, merged["rows"], merged["fakes"], merged["misses"], coverage)
     _build_page(out, merged["cards"])
     return int(coverage["replays"]["failed"] > 0 or coverage["rounds"]["failed"] > 0)
 
@@ -485,7 +535,7 @@ def _run(args, out):
 def _report(args, out):
     coverage = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
     _analyse(out, _read_rows(out / "takes.jsonl"), _read_rows(out / "fakes.jsonl"), _read_rows(out / "misses.jsonl"),
-             coverage, emeasures.load_model(args.win_model))
+             coverage)
     return 0
 
 
@@ -529,6 +579,11 @@ def _seed(args):
                 print(f"  {asset} {site}: no entrance choke")
     if args.dry_run:
         return failed
+    if failed or args.limit is not None or args.uuids is not None:
+        why = "a replay or round failed" if failed else "--limit or --uuids narrowed the run (partial data)"
+        print(f"nothing written: {why}; a set site is never changed by a later run, so only a full, clean run may "
+              "write", file=sys.stderr)
+        return 1
     pending = []
     for asset, mapping in seeds.items():
         new = [dataclasses.replace(c, site=mapping.get(c.id, c.site)) for c in chokes_by_map[asset]]
@@ -575,7 +630,6 @@ def main(argv=None):
     fetching(run)
     winning(run)
     report = commands.add_parser("report")
-    winning(report)
     page = commands.add_parser("page")
     score = commands.add_parser("score")
     score.add_argument("answers", type=Path)
@@ -601,8 +655,11 @@ def main(argv=None):
         out = args.out
         out.mkdir(parents=True, exist_ok=True)
         return {"run": _run, "report": _report, "page": _page, "score": _score}[args.command](args, out)
+    except FileNotFoundError as exc:
+        print(f"FileNotFoundError: {exc.filename}" if exc.filename else "FileNotFoundError", file=sys.stderr)
+        return 1
     except Exception as exc:
-        print(probe._error(exc), file=sys.stderr)
+        print(_why(exc), file=sys.stderr)
         return 1
 
 

@@ -89,7 +89,8 @@ def util_body(rounds=("1", "2")):
     casts = [cast(0, 0, ["smoke"], "A", 12, signals={"on": [[12, 29]]}),
              cast(1, 1, ["blind"], "A", 14, signals={"pop": 14.5},
                   effects=[{"how": "blind", "target": 7, "t0": 14.5, "t1": 16.5}]),
-             cast(2, 0, ["smoke"], "B", 5)]
+             cast(2, 0, ["smoke"], "B", 5),
+             cast(3, 0, ["smoke"], "B", 38)]      # far outside the fake card's window
     return {"rounds": {n: {"casts": casts if n == "1" else [], "unused": [], "avail": {}} for n in rounds}}
 
 
@@ -126,11 +127,19 @@ def chokes(tmp_path, site="A"):
     return directory
 
 
-def arguments(tmp_path, command="run", site="A"):
+def seed_list(cache, uuids=(UUID,)):
+    """The cached replay list, so a run without --uuids needs no network."""
+    page = "".join(f'<a href="/replays/{u}">r</a>' for u in uuids)
+    put(cache, "/replays", page.encode())
+
+
+def arguments(tmp_path, command="run", site="A", narrowed=True):
     friends = tmp_path / "friends.json"
     friends.write_text('["A"]', encoding="utf-8")
-    argv = [command, "--uuids", UUID, "--jobs", "1", "--cache", str(tmp_path / "cache"), "--friends", str(friends),
+    argv = [command, "--jobs", "1", "--cache", str(tmp_path / "cache"), "--friends", str(friends),
             "--chokes-dir", str(chokes(tmp_path, site))]
+    if narrowed:
+        argv += ["--uuids", UUID]
     if command == "run":
         argv += ["--out", str(tmp_path / "out"), "--win-model", str(tmp_path / "no_model.json")]
     return argv
@@ -181,7 +190,7 @@ def test_plain_util_json_and_report_page_score(tmp_path, capsys):
     before = (out / "takes.jsonl").read_bytes()
     (out / "report.md").unlink()
     (out / "check.html").unlink()
-    assert review.main(["report", "--out", str(out), "--win-model", str(tmp_path / "no_model.json")]) == 0
+    assert review.main(["report", "--out", str(out)]) == 0
     assert review.main(["page", "--out", str(out)]) == 0
     assert (out / "report.md").is_file() and (out / "check.html").is_file()
     assert (out / "takes.jsonl").read_bytes() == before
@@ -238,11 +247,90 @@ def test_zone_less_map_and_missing_chokes_file_are_skipped(tmp_path, monkeypatch
     assert cov["replay_status"][0]["error"] == "no_zone"
 
 
-def test_choke_naming_a_site_the_map_lacks_fails_the_replay(tmp_path):
+def test_choke_naming_a_site_the_map_lacks_fails_the_replay(tmp_path, capsys):
     seed(tmp_path / "cache")
     assert review.main(arguments(tmp_path, site="Z")) == 1
     cov = json.loads((tmp_path / "out" / "coverage.json").read_text())
     assert cov["replays"]["failed"] == 1 and cov["rounds"]["failed"] == 2
+    for record in (cov["replay_status"][0], cov["round_status"][0]):
+        assert "choke 1" in record["error"] and "'Z'" in record["error"] and "Toy.chokes.json" in record["error"]
+    err = capsys.readouterr().err
+    assert "choke 1" in err and "Toy.chokes.json" in err and "InventedStranger" not in err
+
+
+def test_a_missing_input_file_is_named_not_just_its_type(tmp_path, capsys):
+    assert review.main(["report", "--out", str(tmp_path / "out")]) == 1
+    err = capsys.readouterr().err
+    assert "coverage.json" in err
+    seed(tmp_path / "cache")
+    argv = arguments(tmp_path)
+    argv[argv.index("--friends") + 1] = str(tmp_path / "no_friends.json")
+    assert review.main(argv) == 1
+    assert "no_friends.json" in capsys.readouterr().err
+
+
+def test_miss_card_is_anchored_on_the_plant(tmp_path):
+    # one attacker walks in early, the other never does: a plant on A with no take there
+    lurker = [(0, 200, 164, 0), (5, 360, 164, 0), (40, 360, 164, 0)]
+    stay = [(0, 200, 164, 0), (40, 200, 164, 0)]
+    u, v = toys.uv(360, 168)
+    util = [{"k": "ability", "t": 30.0, "by": 0, "kind": "Bomb", "u": u, "v": v, "defuses": []}]
+    lone = toys.blob({0: ("A", lurker), 1: ("A", stay), 7: ("B", [(0, 400, 250, 180)])}, t_end=40, util=util)
+    lone["round"] = 1
+    assert run_toy(tmp_path, blobs={1: lone}) == 0
+    out = tmp_path / "out"
+    miss = jsonlines(out / "misses.jsonl")
+    assert len(miss) == 1 and miss[0]["entries"][0]["t"] < 20
+    card = next(c for c in jsonlines(out / "cards.jsonl") if c["kind"] == "miss")
+    assert card["t_ref"] == pytest.approx(30.0) and card["t_plant"] == pytest.approx(30.0)
+    assert 30.0 < card["t_end"] <= 40.0
+    assert any(p["path"] and p["path"][0][0] >= 30.0 - 8 - 1e-6 for p in card["players"])
+
+
+def test_fake_card_draws_only_util_inside_its_window_and_names_the_take(tmp_path):
+    assert run_toy(tmp_path) == 0
+    cards = jsonlines(tmp_path / "out" / "cards.jsonl")
+    fake = next(c for c in cards if c["kind"] == "fake")
+    start, end = max(0.0, fake["t_ref"] - 8), fake["t_end"]
+    assert fake["util"] and all(start <= s["t"] <= end for s in fake["util"])
+    assert not any(s["t"] == 38 for s in fake["util"])
+    assert fake["take_site"] == "A" and fake["take_start"] > fake["t_ref"]
+
+
+def test_take_card_names_entrants_vias_and_plant(tmp_path):
+    assert run_toy(tmp_path) == 0
+    out = tmp_path / "out"
+    card = next(c for c in jsonlines(out / "cards.jsonl") if c["kind"] == "take")
+    assert [e["label"] for e in card["entrants"]] == ["A", "player 1"]
+    assert {e["via"] for e in card["entrants"]} == {"Door"}
+    assert card["t_plant"] == 30.0 and card["split_gap"] is None
+    html = (out / "check.html").read_text(encoding="utf-8")
+    assert "via Door" in html and "plant at 30 s" in html
+
+
+def test_report_keeps_the_note_made_at_run_time(tmp_path):
+    seed(tmp_path / "cache")
+    argv = arguments(tmp_path)
+    model = tmp_path / "model.json"
+    model.write_text(json.dumps(util_model.fit([(1, 1, False, 12, None, True)])), encoding="utf-8")
+    argv[argv.index("--win-model") + 1] = str(model)
+    assert review.main(argv) == 0
+    out = tmp_path / "out"
+    model.unlink()
+    assert review.main(["report", "--out", str(out)]) == 0
+    text = (out / "report.md").read_text(encoding="utf-8")
+    assert "Stored win model" in text and "no win model" not in text
+    with pytest.raises(SystemExit) as exc:
+        review.main(["report", "--out", str(out), "--win-model", str(model)])
+    assert exc.value.code == 2
+
+
+def test_report_without_a_model_at_run_time_says_so(tmp_path):
+    assert run_toy(tmp_path) == 0
+    out = tmp_path / "out"
+    assert "No stored win model" in json.loads((out / "coverage.json").read_text())["model_note"]
+    assert review.main(["report", "--out", str(out)]) == 0
+    assert "No stored win model" in (out / "report.md").read_text(encoding="utf-8")
 
 
 def test_win_model_fills_win_chances(tmp_path):
@@ -258,7 +346,8 @@ def test_win_model_fills_win_chances(tmp_path):
 
 def test_seed_sites_sets_only_site_and_keeps_the_hash(tmp_path, capsys):
     seed(tmp_path / "cache", util=None)               # no util.json is cached: seeding must not fetch it
-    argv = arguments(tmp_path, "seed-sites", site=None)
+    seed_list(tmp_path / "cache")
+    argv = arguments(tmp_path, "seed-sites", site=None, narrowed=False)
     directory = Path(argv[argv.index("--chokes-dir") + 1])
     before_hash = choke_assets.asset_hash("Toy", directory)
     before = {c.id: c for c in choke_assets.load("Toy", directory)}
@@ -279,7 +368,8 @@ def test_seed_sites_sets_only_site_and_keeps_the_hash(tmp_path, capsys):
 
 def test_seed_sites_refuses_to_write_when_the_hash_would_change(tmp_path, monkeypatch):
     seed(tmp_path / "cache", util=None)
-    argv = arguments(tmp_path, "seed-sites", site=None)
+    seed_list(tmp_path / "cache")
+    argv = arguments(tmp_path, "seed-sites", site=None, narrowed=False)
     directory = Path(argv[argv.index("--chokes-dir") + 1])
     file_before = (directory / "Toy.chokes.json").read_bytes()
     real = choke_assets.asset_hash
@@ -291,6 +381,33 @@ def test_seed_sites_refuses_to_write_when_the_hash_would_change(tmp_path, monkey
     monkeypatch.setattr(choke_assets, "asset_hash", hash_changing)
     assert review.main(argv) == 1
     assert (directory / "Toy.chokes.json").read_bytes() == file_before
+
+
+@pytest.mark.parametrize("narrow", [["--uuids", UUID], ["--limit", "1"]])
+def test_seed_sites_refuses_to_write_from_a_narrowed_run(tmp_path, capsys, narrow):
+    seed(tmp_path / "cache", util=None)
+    seed_list(tmp_path / "cache")
+    argv = arguments(tmp_path, "seed-sites", site=None, narrowed=False) + narrow
+    directory = Path(argv[argv.index("--chokes-dir") + 1])
+    file_before = (directory / "Toy.chokes.json").read_bytes()
+    capsys.readouterr()
+    assert review.main(argv) == 1
+    assert (directory / "Toy.chokes.json").read_bytes() == file_before
+    assert "partial" in capsys.readouterr().err
+    assert review.main(argv + ["--dry-run"]) == 0            # a dry run still prints what it would set
+    assert (directory / "Toy.chokes.json").read_bytes() == file_before
+
+
+def test_seed_sites_refuses_to_write_when_a_round_failed(tmp_path, capsys):
+    seed(tmp_path / "cache", util=None, blobs={2: b'{"broken": }'})
+    seed_list(tmp_path / "cache")
+    argv = arguments(tmp_path, "seed-sites", site=None, narrowed=False)
+    directory = Path(argv[argv.index("--chokes-dir") + 1])
+    file_before = (directory / "Toy.chokes.json").read_bytes()
+    capsys.readouterr()
+    assert review.main(argv) == 1
+    assert (directory / "Toy.chokes.json").read_bytes() == file_before
+    assert "failed" in capsys.readouterr().err
 
 
 def test_out_outside_temp_is_refused(tmp_path):
