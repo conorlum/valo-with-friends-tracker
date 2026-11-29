@@ -63,8 +63,25 @@ function applyMapCheck(el, note) {
   el.hidden = !text;
 }
 
+var SOFT = 5;                        // points from which an unproven value still gets a light tint
+
+// One cell's paint from a value and a label code (0 no data, 1 no gain, 2 unclear, 3 value). A proven value is
+// coloured by its size; an unproven one of SOFT points or more gets one light tint, weaker than any proven colour.
+function paint(label, value, colours) {
+  var known = value !== null && value !== undefined && !isNaN(value);
+  if (label === 3 && known) {
+    return { fill: value >= 0 ? colours.good : colours.bad, alpha: 0.45 + 0.45 * strength(value) };
+  }
+  if ((label === 1 || label === 2) && known && Math.abs(value) >= SOFT) {
+    return { fill: value >= 0 ? colours.good : colours.bad, alpha: 0.25 };
+  }
+  if (label === 2) return { fill: colours.grey, alpha: 0.5 };
+  if (label === 1) return { fill: colours.grey, alpha: 0.12 };
+  return { fill: colours.hatch, alpha: 0.7 };
+}
+
 if (typeof module !== "undefined") {
-  module.exports = { strength: strength, signed: signed, cellAt: cellAt, tipText: tipText,
+  module.exports = { strength: strength, signed: signed, cellAt: cellAt, tipText: tipText, paint: paint,
                      mapCheckText: mapCheckText, applyMapCheck: applyMapCheck };
 }
 
@@ -95,16 +112,6 @@ if (typeof document !== "undefined" && document.getElementById("cv-canvas")) (fu
     g.lineWidth = 1;
     g.beginPath(); g.moveTo(0, 6); g.lineTo(6, 0); g.stroke();
     return ctx.createPattern(p, "repeat");
-  }
-
-  // One cell's paint from a value and a label code (0 no data, 1 no gain, 2 unclear, 3 value).
-  function paint(label, value, colours) {
-    if (label === 3 && value !== null && value !== undefined) {
-      return { fill: value >= 0 ? colours.good : colours.bad, alpha: 0.15 + 0.7 * strength(value) };
-    }
-    if (label === 2) return { fill: colours.grey, alpha: 0.5 };
-    if (label === 1) return { fill: colours.grey, alpha: 0.12 };
-    return { fill: colours.hatch, alpha: 0.7 };
   }
 
   var LABEL_CODE = { no_data: 0, no_gain: 1, unclear: 2, value: 3 };

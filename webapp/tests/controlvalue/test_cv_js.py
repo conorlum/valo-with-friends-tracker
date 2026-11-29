@@ -63,6 +63,24 @@ def test_contested_view_reports_the_cells_contested_share_as_a_percentage():
     assert run('cv.tipText("contested", 1, data, rows)') == "0% of windows contested"
 
 
+def _paint(label, value):
+    colours = {"good": "G", "bad": "B", "grey": "N", "hatch": "H"}
+    return run(f"cv.paint({label}, {json.dumps(value)}, {json.dumps(colours)})")
+
+
+def test_an_unproven_value_of_five_points_or_more_gets_a_light_tint_weaker_than_any_proven_one():
+    for label in (1, 2):                                     # no gain, not clear yet
+        assert _paint(label, 5.0) == {"fill": "G", "alpha": 0.25}
+        assert _paint(label, -7.5) == {"fill": "B", "alpha": 0.25}
+        assert _paint(label, 4.9)["fill"] == "N" and _paint(label, -4.9)["fill"] == "N"
+        assert _paint(label, None)["fill"] == "N"
+    assert _paint(1, 0.0)["alpha"] < _paint(2, 0.0)["alpha"]  # no gain stays fainter than not clear
+    assert _paint(3, 0.5)["alpha"] > 0.25
+    assert _paint(3, 5.0)["alpha"] < _paint(3, 10.0)["alpha"] < _paint(3, 15.0)["alpha"]
+    assert _paint(3, -30.0) == {"fill": "B", "alpha": _paint(3, -15.0)["alpha"]}
+    assert _paint(0, None)["fill"] == "H"
+
+
 def test_map_check_line_follows_the_side_and_hides_when_there_is_no_note():
     assert run('cv.mapCheckText("areas improve out-of-fold prediction")') == (
         "Map check: areas improve out-of-fold prediction. Nothing is hidden.")
