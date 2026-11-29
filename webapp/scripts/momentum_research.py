@@ -3,8 +3,8 @@
     momentum_research.py export --out <cache.json.gz>
     momentum_research.py report --cache <cache.json.gz> --out <report.md> [--draws N]
 
-`export` reads the match data from the database into a cache (the database read is `read_matches_from_database`,
-left for the item that owns it). `report` loads the cache, runs the pre-declared analysis (momentum_rows,
+`export` reads the match data from the database into a cache in batches of `BATCH_SIZE` matches (`DatabaseSource`; each batch is
+a part file in `<out>.parts`, joined into `<out>` by streaming; SELECTs only). `report` loads the cache, runs the pre-declared analysis (momentum_rows,
 momentum_stats; spec docs/superpowers/specs/2026-11-26-momentum-research-design.md) and writes one markdown file.
 
 The cache is gzipped JSON `{"matches": [MatchData.to_dict(), ...], "friend_names": {player id: name}}`
@@ -86,15 +86,133 @@ def load_cache(path):
     """(matches, {friend player id: name}); names of players no match flags as a friend are dropped."""
     with gzip.open(path, "rt", encoding="utf-8") as f:
         raw = json.load(f)
-    matches = [mr.MatchData.from_dict(d) for d in raw["matches"]]
+    raw_matches = raw["matches"]
+    matches = []
+    for i in range(len(raw_matches)):  # drop each raw dict as its object is built: lowers the peak
+        matches.append(mr.MatchData.from_dict(raw_matches[i]))
+        raw_matches[i] = None
     friends = {pid for m in matches for pid, flag in m.is_friend.items() if flag}
     names = {int(k): v for k, v in raw["friend_names"].items() if int(k) in friends}
     return matches, names
 
 
-def read_matches_from_database():
-    """The database read for `export`: returns (matches, friend_names). Not written yet."""
-    raise NotImplementedError("export's database read is not written yet; use write_cache(path, matches, friend_names)")
+BATCH_SIZE = 200
+
+
+class DatabaseSource:
+    """The database read for `export`: SELECTs only, on app.db's engine (DATABASE_URL from the wrapper).
+
+    All database imports live in these methods, so `report` and the tests stay database-free."""
+
+    def __init__(self):
+        from app.db import engine
+        self._engine = engine
+
+    def _rows(self, sql: str, **params):
+        from sqlalchemy import text
+        with self._engine.connect() as conn:
+            return conn.execute(text(sql), params).all()
+
+    def friend_ids(self) -> set:
+        """Every player on either side of a friendships row."""
+        out: set = set()
+        for owner, friend in self._rows("SELECT owner_player_id, friend_player_id FROM friendships"):
+            out.update((owner, friend))
+        return out
+
+    def match_ids(self) -> list:
+        return [r[0] for r in self._rows("SELECT id FROM matches ORDER BY id")]
+
+    def names(self, player_ids) -> dict:
+        """display_name of the given players (friends only: the caller passes no one else)."""
+        ids = sorted(player_ids)
+        if not ids:
+            return {}
+        return {r[0]: r[1] for r in self._rows("SELECT id, display_name FROM players WHERE id = ANY(:ids)", ids=ids)}
+
+    def fetch(self, ids, friend_ids) -> list:
+        """MatchData for the matches `ids`: one query per table."""
+        ids = list(ids)
+        matches = {}
+        for r in self._rows("SELECT id, map_name, played_at, team1_rounds_won, team2_rounds_won FROM matches "
+                            "WHERE id = ANY(:ids) ORDER BY id", ids=ids):
+            matches[r[0]] = mr.MatchData(match_id=r[0], map_name=r[1], played_at=r[2], team1_rounds_won=r[3],
+                                         team2_rounds_won=r[4], team1_mps=[], team2_mps=[], player_id={}, agent={},
+                                         is_friend={})
+        for mp_id, match_id, player_id, agent, team in self._rows(
+                "SELECT id, match_id, player_id, agent, team::text FROM match_players WHERE match_id = ANY(:ids) "
+                "ORDER BY id", ids=ids):
+            m = matches[match_id]
+            (m.team1_mps if team == "TEAM_1" else m.team2_mps).append(mp_id)
+            m.player_id[mp_id] = player_id
+            m.agent[mp_id] = agent
+            m.is_friend[player_id] = player_id in friend_ids
+        rounds = {}
+        for r in self._rows("SELECT id, match_id, round_number, outcome, planted, plant_time, exploded, defused, "
+                            "defuse_time FROM rounds WHERE match_id = ANY(:ids) ORDER BY match_id, round_number, id",
+                            ids=ids):
+            rd = mr.RoundData(round_id=r[0], round_number=r[2], outcome=r[3], planted=bool(r[4]), plant_time=r[5],
+                              exploded=bool(r[6]), defused=bool(r[7]), defuse_time=r[8])
+            rounds[r[0]] = rd
+            matches[r[1]].rounds.append(rd)
+        for rid, mp, k, d, a, loadout, remaining in self._rows(
+                "SELECT s.round_id, s.match_player_id, s.kills, s.deaths, s.assists, s.loadout, s.remaining "
+                "FROM round_player_stats s JOIN rounds r ON r.id = s.round_id WHERE r.match_id = ANY(:ids)",
+                ids=ids):
+            rounds[rid].stats[mp] = (k, d, a, loadout, remaining)
+        for eid, rid, killer, victim, t in self._rows(
+                "SELECT e.id, e.round_id, e.killer_match_player_id, e.death_match_player_id, e.event_time_seconds "
+                "FROM kill_events e JOIN rounds r ON r.id = e.round_id WHERE r.match_id = ANY(:ids) "
+                "ORDER BY e.round_id, e.event_time_seconds, e.id", ids=ids):
+            rounds[rid].kill_events.append((eid, killer, victim, t))
+        for rid, mp, impact, death_impact in self._rows(
+                "SELECT i.round_id, i.match_player_id, i.impact, i.death_impact "
+                "FROM impact_scores i JOIN rounds r ON r.id = i.round_id WHERE r.match_id = ANY(:ids)", ids=ids):
+            rounds[rid].impact[mp] = (impact, death_impact)
+        return [matches[i] for i in sorted(matches)]
+
+
+def open_source():
+    return DatabaseSource()
+
+
+def _part_path(parts_dir: Path, first_id) -> Path:
+    return parts_dir / f"{first_id}.json.gz"
+
+
+def _read_part(path: Path):
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError, EOFError):
+        return None
+
+
+def _write_part(path: Path, ids, matches) -> None:
+    """Atomic: a part that exists is always whole."""
+    tmp = path.with_name(path.name + ".tmp")
+    payload = {"ids": list(ids), "matches": [m.to_dict() for m in matches]}
+    with open(tmp, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz:
+        gz.write(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    os.replace(tmp, path)
+
+
+def _join_parts(out: Path, part_paths: list, friend_names: dict) -> None:
+    """Stream the parts into `out` through one gzip stream, holding one batch at a time."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + ".tmp")
+    with open(tmp, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz:
+        gz.write(b'{"matches":[')
+        first = True
+        for path in part_paths:
+            part = _read_part(path)
+            for d in part["matches"]:
+                gz.write(((b"" if first else b",") + json.dumps(d, separators=(",", ":")).encode("utf-8")))
+                first = False
+            del part
+        names = {str(pid): name for pid, name in friend_names.items()}
+        gz.write(b'],"friend_names":' + json.dumps(names, separators=(",", ":")).encode("utf-8") + b"}")
+    os.replace(tmp, out)
 
 
 # ------------------------------------------------------------------------------------------------ units
@@ -251,7 +369,7 @@ def _compute_window(ctx: Context, unit) -> dict:
         if name in PRIMARY_EVENTS:
             res["sensitivity"][m] = _effect(ctx, window, comparison, m, sensitivity_key(name, k, m), events,
                                             drop_controls=("score_diff",))
-            res["friends"][m] =_per_friend(ctx, window, comparison, m, f"{name}|{k}|{m}|per_friend", events,
+            res["friends"][m] = _per_friend(ctx, window, comparison, m, f"{name}|{k}|{m}|per_friend", events,
                                             res["pooled"][m]["est"])
     return res
 
@@ -449,23 +567,36 @@ def _expl_entries(results: dict) -> list:
     return out
 
 
+def _adjusted_cells(effs: list, correct) -> list:
+    """Display strings of `correct` (holm or bh) over the effects' raw p. A raw p of 0 ("< 1/draws") enters the
+    correction as 1/draws, so its adjusted value is an upper bound and prints as "< x", never a bare 0."""
+    ps, bounded = [], []
+    for e in effs:
+        p = e["p"]
+        zero = math.isfinite(p) and p == 0 and e.get("n_draws", 0) > 0
+        ps.append(1.0 / e["n_draws"] if zero else p)
+        bounded.append(zero)
+    return [("< " if z else "") + _num(v, ".3g") if math.isfinite(v) else "n/a"
+            for v, z in zip(correct(ps), bounded)]
+
+
 def _bh_map(results: dict) -> tuple:
     entries = _expl_entries(results)
-    q = ms.bh([e["eff"]["p"] for e in entries])
+    q = _adjusted_cells([e["eff"] for e in entries], ms.bh)
     return entries, {e["id"]: v for e, v in zip(entries, q)}
 
 
 def _holm_map(results: dict) -> dict:
     members = [(e, m) for e in PRIMARY_EVENTS for m in PRIMARY_MEASURES]
-    ps = [results[f"window|{e}|{HOLM_K}"]["pooled"][m]["p"] for e, m in members]
-    return {(e, m): v for (e, m), v in zip(members, ms.holm(ps))}
+    effs = [results[f"window|{e}|{HOLM_K}"]["pooled"][m] for e, m in members]
+    return {(e, m): v for (e, m), v in zip(members, _adjusted_cells(effs, ms.holm))}
 
 
 def _window_row(res: dict, m: str, holm=None, with_placebo: bool = True) -> list:
     e = res["pooled"][m]
     row = [res["name"], str(res["K"]), m, _effect_cell(e, m), _ci_cell(e), _p_cell(e)]
     if holm is not None:
-        row.append(_num(holm.get((res["name"], m)), ".3g") if res["K"] == HOLM_K else "–")
+        row.append(holm.get((res["name"], m), "n/a") if res["K"] == HOLM_K else "–")
     if with_placebo:
         if res["placebo_label"]:
             row += [res["placebo_label"], "–"]
@@ -588,7 +719,7 @@ def render(results: dict, meta: dict, names: dict) -> str:
                     eid = (unit_key(unit), lv["level"]["text"], str(lv["level"]["squad"]), m)
                     eff = lv["pooled"][m]
                     rows.append([name, f"{_level_text(lv['level'], names)} vs {_level_text(res['reference'], names)}",
-                                 m, _effect_cell(eff, m), _ci_cell(eff), _p_cell(eff), _num(qmap.get(eid), ".3g"),
+                                 m, _effect_cell(eff, m), _ci_cell(eff), _p_cell(eff), qmap.get(eid, "n/a"),
                                  mr.NO_PLACEBO[name], "–", "–", "–", "–", "–", str(lv["n_matches"])])
         elif name in mr.AFTER_ROUND_NAMES or res["kind"] == "entering":
             for m in PRIMARY_MEASURES:
@@ -599,7 +730,7 @@ def render(results: dict, meta: dict, names: dict) -> str:
                 else:
                     pl = [_effect_cell(res["placebo"].get(m), m), _ci_cell(res["placebo"].get(m))]
                 rows.append([name, _tag(res), m, _effect_cell(eff, m), _ci_cell(eff), _p_cell(eff),
-                             _num(qmap.get(eid), ".3g")] + pl + _n_cells(eff))
+                             qmap.get(eid, "n/a")] + pl + _n_cells(eff))
     L += _table(["Condition", "Level / K", "Measure", "Effect", "95% CI", "raw p", "BH q", "Placebo effect",
                  "Placebo 95% CI"] + N_HEAD, rows)
     add("")
@@ -617,8 +748,10 @@ def render(results: dict, meta: dict, names: dict) -> str:
         "the player's team, squads of at least 20 of the player's matches (others pooled as \"other\").")
     add("")
     add("Caveat, kills_ahead and kills_behind: the state (kills minus deaths so far) is built from the player's "
-        "own earlier rounds, and demeaning within the player-match biases the estimate toward a negative effect. "
-        "Read these two rows as biased downward.")
+        "own earlier rounds. After demeaning within the player-match, the rounds spent ahead look worse than they "
+        "are (kills_ahead is biased downward) and the rounds spent behind look better than they are (kills_behind "
+        "is biased upward). Together they bias toward a negative effect of being ahead in kills. The bias can be "
+        "large, so read neither the size nor the sign of these two rows as an effect of being ahead or behind.")
     add("")
 
     add("## Secondary measures (no correction)")
@@ -753,14 +886,27 @@ def cmd_report(args) -> int:
 
 def cmd_export(args) -> int:
     out = Path(args.out)
-    if _refuse(out, "--out"):
+    parts_dir = Path(str(out) + ".parts")
+    if _refuse(out, "--out") or _refuse(parts_dir, "the parts folder"):
         return 2
-    try:
-        matches, friend_names = read_matches_from_database()
-    except NotImplementedError as exc:
-        print(str(exc), file=sys.stderr)
-        return 3
-    write_cache(out, matches, friend_names)
+    source = open_source()
+    friend_ids = source.friend_ids()
+    all_ids = source.match_ids()
+    batches = [all_ids[i:i + BATCH_SIZE] for i in range(0, len(all_ids), BATCH_SIZE)]
+    parts_dir.mkdir(parents=True, exist_ok=True)
+    part_paths = []
+    for n, ids in enumerate(batches, 1):
+        path = _part_path(parts_dir, ids[0])
+        part_paths.append(path)
+        stored = _read_part(path) if path.exists() else None
+        if stored is not None and stored.get("ids") == ids:
+            print(f"[{n}/{len(batches)}] {len(ids)} matches: skipped (part already written)", file=sys.stderr,
+                  flush=True)
+            continue
+        _write_part(path, ids, source.fetch(ids, friend_ids))
+        print(f"[{n}/{len(batches)}] {len(ids)} matches: written", file=sys.stderr, flush=True)
+    names = source.names(friend_ids)
+    _join_parts(out, part_paths, names)
     print(f"wrote {out}", file=sys.stderr)
     return 0
 

@@ -152,7 +152,9 @@ migration, route or background job.
     second-half rounds only), squad (the set of friends on the player's team, each squad with >= 20 of the
     player's matches; local report only). Match-level conditions have no placebo ("no placebo: match-level";
     first-half result: "no placebo: defined by the prior rounds"), R3. The report marks the entering-state
-    "ahead/behind in kills" rows with the caveat that within-match demeaning biases them toward a negative effect.
+    "ahead/behind in kills" rows with the caveat that within-match demeaning biases kills_ahead downward and
+    kills_behind upward (together, toward a negative effect of being ahead), possibly by a lot, so neither the size
+    nor the sign of those two rows is to be read as an effect.
 
 ## Reading the result
 

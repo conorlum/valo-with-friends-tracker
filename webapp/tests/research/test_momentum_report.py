@@ -110,6 +110,35 @@ def test_squad_levels_use_friend_names_not_ids(report_text):
     assert len(squad) > 1
 
 
+def test_caveat_names_the_upward_bias_for_kills_behind(report_text):
+    caveat = report_text.split("Caveat, kills_ahead")[1].split("\n\n")[0]
+    assert "kills_behind is biased upward" in caveat
+    assert "kills_ahead is biased downward" in caveat
+
+
+def _eff(p, n_draws=1000):
+    return {"p": p, "n_draws": n_draws}
+
+
+def _fake_results(ps):
+    members = [(e, m) for e in mres.PRIMARY_EVENTS for m in mres.PRIMARY_MEASURES]
+    return {f"window|{e}|{mres.HOLM_K}": {"pooled": {mm: _eff(p) for (ee, mm), p in zip(members, ps) if ee == e}}
+            for e in mres.PRIMARY_EVENTS}
+
+
+def test_adjusted_zero_p_prints_an_upper_bound_never_a_bare_zero():
+    holm = mres._holm_map(_fake_results([0.0, 0.01, 0.2, float("nan")]))
+    cells = list(holm.values())
+    assert cells[0] == "< 0.003"  # three finite tests: 3 x 1/1000
+    assert cells[3] == "n/a"
+    assert cells[1] != "0" and cells[2] != "0"
+    holm4 = mres._holm_map(_fake_results([0.0, 0.01, 0.2, 0.5]))
+    assert holm4[("multikill", "a")] == "< 0.004"
+    cells = mres._adjusted_cells([_eff(0.0), _eff(0.0), _eff(0.3), _eff(float("nan"))], mres.ms.bh)
+    assert cells[0].startswith("< ") and cells[1].startswith("< ") and cells[3] == "n/a"
+    assert all(c not in ("0", "0.0") for c in cells)
+
+
 # ---------------------------------------------------------------- D9: score-difference sensitivity
 
 def _sensitivity(report_text):
@@ -189,11 +218,108 @@ def test_export_out_inside_the_repo_exits_2():
     assert not inside.exists()
 
 
-def test_export_read_is_left_for_the_next_item(tmp_path):
-    with pytest.raises(NotImplementedError):
-        mres.read_matches_from_database()
-    assert mres.main(["export", "--out", str(tmp_path / "cache.json.gz")]) != 0
-    assert not (tmp_path / "cache.json.gz").exists()
+class FakeSource:
+    """Stands in for the database read: serves toy matches and records every player id it is asked for."""
+
+    def __init__(self, matches, friend_ids, names):
+        self.matches = {m.match_id: m for m in matches}
+        self._friends = set(friend_ids)
+        self._names = names
+        self.asked_names: list = []
+        self.fetched: list = []
+
+    def friend_ids(self):
+        return set(self._friends)
+
+    def match_ids(self):
+        return sorted(self.matches)
+
+    def names(self, player_ids):
+        self.asked_names.append(set(player_ids))
+        return {p: self._names[p] for p in player_ids}
+
+    def fetch(self, ids, friend_ids):
+        self.fetched.append(list(ids))
+        return [self.matches[i] for i in ids]
+
+
+@pytest.fixture
+def small_batches(monkeypatch):
+    monkeypatch.setattr(mres, "BATCH_SIZE", 25)
+
+
+def _export(monkeypatch, source, out):
+    monkeypatch.setattr(mres, "open_source", lambda: source)
+    return mres.main(["export", "--out", str(out)])
+
+
+def test_export_writes_parts_and_a_loadable_cache(toy, tmp_path, monkeypatch, small_batches):
+    source = FakeSource(toy, FRIEND_NAMES, {**FRIEND_NAMES, **STRANGER_NAMES})
+    out = tmp_path / "cache.json.gz"
+    assert _export(monkeypatch, source, out) == 0
+    parts = sorted(Path(str(out) + ".parts").glob("*.json.gz"))
+    assert len(parts) == 3  # 60 matches in batches of 25
+    ids = source.match_ids()
+    assert {p.name for p in parts} == {f"{ids[i]}.json.gz" for i in (0, 25, 50)}
+    matches, names = mres.load_cache(out)
+    assert [m.to_dict() for m in matches] == [m.to_dict() for m in toy]
+    assert names == FRIEND_NAMES
+
+
+def test_export_asks_for_friends_only(toy, tmp_path, monkeypatch, small_batches):
+    source = FakeSource(toy, FRIEND_NAMES, {**FRIEND_NAMES, **STRANGER_NAMES})
+    assert _export(monkeypatch, source, tmp_path / "cache.json.gz") == 0
+    asked = set().union(*source.asked_names)
+    assert asked and asked <= set(FRIEND_NAMES)
+    assert not asked & set(STRANGER_NAMES)
+
+
+def test_export_rerun_skips_written_parts(toy, tmp_path, monkeypatch, small_batches):
+    out = tmp_path / "cache.json.gz"
+    first = FakeSource(toy, FRIEND_NAMES, FRIEND_NAMES)
+    assert _export(monkeypatch, first, out) == 0
+    before = out.read_bytes()
+    second = FakeSource(toy, FRIEND_NAMES, FRIEND_NAMES)
+    assert _export(monkeypatch, second, out) == 0
+    assert second.fetched == []
+    assert out.read_bytes() == before
+
+
+def test_export_refetches_a_batch_whose_ids_changed(toy, tmp_path, monkeypatch, small_batches):
+    out = tmp_path / "cache.json.gz"
+    assert _export(monkeypatch, FakeSource(toy[:50], FRIEND_NAMES, FRIEND_NAMES), out) == 0
+    # ten more matches arrive: the last batch (first id unchanged) now holds different ids
+    second = FakeSource(toy[:60], FRIEND_NAMES, FRIEND_NAMES)
+    assert _export(monkeypatch, second, out) == 0
+    ids = second.match_ids()
+    assert second.fetched == [ids[50:60]]
+    matches, _ = mres.load_cache(out)
+    assert [m.match_id for m in matches] == ids
+
+
+def test_export_resumes_after_an_interrupted_run(toy, tmp_path, monkeypatch, small_batches):
+    out = tmp_path / "cache.json.gz"
+
+    class Dies(FakeSource):
+        def fetch(self, ids, friend_ids):
+            if len(self.fetched) == 1:
+                raise _Stop
+            return super().fetch(ids, friend_ids)
+
+    with pytest.raises(_Stop):
+        _export(monkeypatch, Dies(toy, FRIEND_NAMES, FRIEND_NAMES), out)
+    parts = Path(str(out) + ".parts")
+    assert len(list(parts.glob("*.json.gz"))) == 1 and not list(parts.glob("*.tmp")) and not out.exists()
+    resumed = FakeSource(toy, FRIEND_NAMES, FRIEND_NAMES)
+    assert _export(monkeypatch, resumed, out) == 0
+    assert len(resumed.fetched) == 2
+    assert [m.match_id for m in mres.load_cache(out)[0]] == [m.match_id for m in toy]
+
+
+def test_export_parts_inside_the_repo_are_refused():
+    inside = REPO / "webapp" / "momentum_export_test_must_not_exist.json.gz"
+    assert mres.main(["export", "--out", str(inside)]) == 2
+    assert not Path(str(inside) + ".parts").exists()
 
 
 # ---------------------------------------------------------------- the partial file
