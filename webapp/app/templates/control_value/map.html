@@ -14,6 +14,9 @@
   .cv-key .good::before { background: var(--good); }
   .cv-key .bad::before { background: var(--critical); }
   .cv-key .grey::before { background: var(--ink-muted); }
+  .cv-key .faint::before { background: var(--ink-muted); opacity: 0.25; }
+  a.tab-btn { text-decoration: none; }
+  a.tab-btn.active { background: var(--ink); border-color: var(--ink); color: var(--surface); }
   .cv-key .none::before { background: repeating-linear-gradient(45deg, var(--ink-muted) 0 2px, transparent 2px 5px); }
   .cv-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
   .cv-table th, .cv-table td { text-align: left; padding: 0.25rem 0.5rem; border-bottom: 1px solid var(--border-strong); }
@@ -61,6 +64,7 @@
   <span class="good">positive, full strength at +15 points</span>
   <span class="bad">negative, full strength at -15 points</span>
   <span class="grey">not clear yet</span>
+  <span class="faint">no gain for this area</span>
   <span class="none">data doesn't support this yet</span>
 </div>
 
