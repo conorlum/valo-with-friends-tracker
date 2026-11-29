@@ -44,6 +44,12 @@ migration, route or background job.
   team); agent; map; ahead/behind in kills in the match. Squad results appear only in the local report.
 - **D8 Multiple testing.** Q1 and Q2 x the two measures are the primary family (Holm over 4); exploratory
   conditions get Benjamini-Hochberg q-values, shown beside raw CIs.
+- **D9 Score-difference sensitivity** (owner ruling 2026-11-28). The headline keeps the declared controls. Each
+  primary condition (multikill, first_kill x K = 1, 2, 3 x measures a, b) also gets a sensitivity row fitted
+  without the score-difference control (every other control stays), with its CI, labelled uncorrected, and a note
+  that in simulation the declared controls lean about +0.5 point under no effect (the score carries the player's
+  own earlier rounds). Sensitivity rows are in neither the Holm nor the BH family, have their own seed keys, and
+  are stored with their condition's result.
 
 ## Rules
 

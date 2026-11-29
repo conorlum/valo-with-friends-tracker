@@ -205,8 +205,10 @@ def test_expectation_recovers_the_state_curve():
 
 # ---------------------------------------------------------------- sufficient statistics
 
-def _row_level_fit(ds, measure, window, comparison, picks):
-    """Demeaned OLS on concatenated rows; duplicated matches get new player-match keys."""
+def _row_level_fit(ds, measure, window, comparison, picks, drop=()):
+    """Demeaned OLS on concatenated rows; duplicated matches get new player-match keys. `drop` names controls
+    left out of the model's columns."""
+    keep = [i for i, n in enumerate(ms.CONTROL_NAMES) if n not in drop]
     ids = [FIRST + i for i in picks]
     mps_of = {}
     for mp, rows in window.items():
@@ -218,7 +220,8 @@ def _row_level_fit(ds, measure, window, comparison, picks):
                 for row in rows:
                     for v in measure.values(row):
                         friend = 1.0 if row.is_friend else 0.0
-                        X.append([flag * friend, flag * (1 - friend)] + ms.controls_of(row))
+                        ctl = ms.controls_of(row)
+                        X.append([flag * friend, flag * (1 - friend)] + [ctl[i] for i in keep])
                         ys.append(float(v))
                         keys.append((mp, occurrence))
     X, y = np.array(X), np.array(ys)
@@ -243,6 +246,39 @@ def test_summed_matrices_equal_row_level_ols(measure):
     # with no repeats it is the same model over each match once
     once = ms.within_effect(stats, [FIRST + i for i in (3, 7, 9)])["friend"]["coef"]
     assert once == pytest.approx(_row_level_fit(ds, m, window, comparison, [3, 7, 9]), abs=1e-9)
+
+
+@pytest.mark.parametrize("measure", ["a", "b"])
+def test_dropping_score_diff_equals_a_row_level_fit_without_that_column(measure):
+    ds = data("planted")
+    picks = [3, 7, 9]
+    window, comparison = sets(ds)
+    m = ds.measure(measure)
+    dropped = ms.match_stats(window, comparison, m, "friend", True, events=ds.events["multikill"],
+                             drop_controls=("score_diff",))
+    ids = [FIRST + i for i in picks]
+    p = next(iter(dropped.values()))[1].shape[0]
+    assert p == 2 + len(ms.CONTROL_NAMES) - 1  # only score_diff is gone
+    coef = ms.within_effect(dropped, ids)["friend"]["coef"]
+    assert coef == pytest.approx(_row_level_fit(ds, m, window, comparison, picks, drop=("score_diff",)), abs=1e-9)
+    full = ms.match_stats(window, comparison, m, "friend", True, events=ds.events["multikill"])
+    assert coef != pytest.approx(ms.within_effect(full, ids)["friend"]["coef"], abs=1e-9)
+
+
+def test_default_controls_are_unchanged_by_the_drop_argument():
+    ds = data("planted")
+    window, comparison = sets(ds)
+    m = ds.measure("a")
+    base = ms.match_stats(window, comparison, m, "friend", True, events=ds.events["multikill"])
+    same = ms.match_stats(window, comparison, m, "friend", True, events=ds.events["multikill"], drop_controls=())
+    assert list(base) == list(same)
+    for mid in base:
+        assert np.array_equal(base[mid][0], same[mid][0]) and np.array_equal(base[mid][1], same[mid][1])
+    assert ms.within_effect(base)["friend"]["coef"] == ms.within_effect(same)["friend"]["coef"]
+    p = next(iter(base.values()))[1].shape[0]
+    assert p == 2 + len(ms.CONTROL_NAMES)
+    with pytest.raises(ValueError):
+        ms.match_stats(window, comparison, m, "friend", True, drop_controls=("nope",))
 
 
 def test_counts_are_reported_for_friends_only():

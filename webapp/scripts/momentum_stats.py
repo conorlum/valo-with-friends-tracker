@@ -237,7 +237,7 @@ def drop_overlap(window_rows: dict, comparison_rows: dict):
 
 
 def match_stats(window_rows: dict, comparison_rows: dict, measure: Measure, split: str = "friend",
-                controls: bool = True, events=None) -> MatchStats:
+                controls: bool = True, events=None, drop_controls: tuple = ()) -> MatchStats:
     """Per match: X'X and X'y of the within-player-match model, plus counts.
 
     Rows are {match_player_id: [rows]} (the output of momentum_rows.windows, placebo rows already removed from
@@ -245,9 +245,14 @@ def match_stats(window_rows: dict, comparison_rows: dict, measure: Measure, spli
     effect is nested in a match. Window columns are split friend / other (split="friend") or one per friend plus
     other (split="per_friend"); controls are shared. `events` is the event set {(match_player_id, round)} used
     only for the event counts. counts = {group: [n_events, n_window, n_comparison, n_duels, n_player_matches]}
-    for the friend groups only."""
+    for the friend groups only. `drop_controls` names controls (CONTROL_NAMES) left out of the model while the
+    rest stay (D9: ("score_diff",)); the default drops none."""
     if split not in ("friend", "per_friend"):
         raise ValueError(f"unknown split {split!r}")
+    unknown = [n for n in drop_controls if n not in CONTROL_NAMES]
+    if unknown:
+        raise ValueError(f"unknown controls {unknown!r}")
+    keep = [i for i, n in enumerate(CONTROL_NAMES) if n not in drop_controls]
     if split == "friend":
         groups: list = ["friend"]
     else:
@@ -256,7 +261,7 @@ def match_stats(window_rows: dict, comparison_rows: dict, measure: Measure, spli
     group_cols = list(range(len(groups))) if split == "per_friend" else [0]
     if split == "friend":
         k = 2
-    n_ctrl = len(CONTROL_NAMES) if controls else 0
+    n_ctrl = len(keep) if controls else 0
     p = k + n_ctrl
     col_of = {g: i for i, g in enumerate(groups)} if split == "per_friend" else {}
 
@@ -292,6 +297,7 @@ def match_stats(window_rows: dict, comparison_rows: dict, measure: Measure, spli
                 cols.extend([col] * m)
                 if n_ctrl:
                     c = controls_of(row)
+                    c = [c[i] for i in keep]
                     ctrl.extend([c] * m)
         entry = out.get(match_id)
         if entry is None:
