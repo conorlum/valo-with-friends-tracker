@@ -28,7 +28,7 @@ def test_paths_and_constants(env):
     assert app_dir(env) == Path(env["APPDATA"]) / "ValoUploader"
     assert demos_dir(env) == Path(env["LOCALAPPDATA"]) / "VALORANT" / "Saved" / "Demos"
     assert install_dir(env) == Path(env["LOCALAPPDATA"]) / "Programs" / "ValoUploader"
-    assert __version__ == "0.1.0"
+    assert __version__ == "0.1.1"
     assert constants.REFUSED_RETRY_S == 600
     assert constants.REFUSED_WINDOW_S == 5 * 3600
     assert constants.REFUSED_GAP_S == 2 * 3600
@@ -308,7 +308,7 @@ def test_upload_streams_exact_file_bytes_with_auth_and_content_length(tmp_path, 
     request = opener.requests[0]
     assert request.full_url == "https://example.invalid/api/replays/upload"
     assert request.get_header("Authorization") == "Bearer synthetic-key"
-    assert request.get_header("User-agent") == "ValoUploader/0.1.0"
+    assert request.get_header("User-agent") == "ValoUploader/0.1.1"
     assert not isinstance(request.data, bytes)
     boundary = request.get_header("Content-type").split("boundary=", 1)[1].encode()
     body = opener.bodies[0]

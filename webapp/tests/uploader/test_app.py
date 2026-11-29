@@ -338,6 +338,8 @@ def test_key_window_validation_can_retry_without_revealing_key(monkeypatch, fail
                 commands[kwargs["text"]] = kwargs["command"]
         def pack(self, **kwargs):
             pass
+        def destroy(self):
+            pass
     class Root:
         destroyed = False
         def title(self, title):
@@ -352,7 +354,12 @@ def test_key_window_validation_can_retry_without_revealing_key(monkeypatch, fail
             commands["Save"]()
             assert not self.destroyed
             assert variables[1].value and KEY not in variables[1].value
+            assert not any("Success" in text for text in texts)
             commands["Save"]()
+            # An accepted key leaves the window open on a success message until it is closed.
+            assert not self.destroyed
+            assert any(text.startswith("Success! Your key was accepted.") for text in texts)
+            commands["Close"]()
             assert self.destroyed
 
     monkeypatch.setitem(sys.modules, "tkinter", SimpleNamespace(

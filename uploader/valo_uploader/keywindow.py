@@ -39,17 +39,19 @@ def ask_for_key(initial: str | None, validate) -> str | None:
     root.resizable(False, False)
     panel = ttk.Frame(root, padding=16)
     panel.pack(fill="both", expand=True)
+    form = ttk.Frame(panel)
+    form.pack(fill="both", expand=True)
     initial = initial_key(initial)
     value = tk.StringVar(value=initial or "")
     error = tk.StringVar()
     result = None
     if initial:
-        ttk.Label(panel, text="Use this key? " + mask(initial)).pack(anchor="w")
+        ttk.Label(form, text="Use this key? " + mask(initial)).pack(anchor="w")
     else:
-        ttk.Label(panel, text="Paste your upload key:").pack(anchor="w")
+        ttk.Label(form, text="Paste your upload key:").pack(anchor="w")
     # Even a clipboard suggestion can be replaced by pasting another key.
-    ttk.Entry(panel, textvariable=value, show="*", width=52).pack(pady=8)
-    ttk.Label(panel, textvariable=error, wraplength=390).pack(anchor="w")
+    ttk.Entry(form, textvariable=value, show="*", width=52).pack(pady=8)
+    ttk.Label(form, textvariable=error, wraplength=390).pack(anchor="w")
 
     def save():
         nonlocal result
@@ -69,9 +71,17 @@ def ask_for_key(initial: str | None, validate) -> str | None:
             error.set("Could not validate this key. Please try again.")
             return
         result = key
-        root.destroy()
+        succeeded()
 
-    buttons = ttk.Frame(panel)
+    def succeeded():
+        # The caller saves the key and starts the tray once this window closes.
+        form.destroy()
+        ttk.Label(panel, wraplength=390, text=(
+            "Success! Your key was accepted. Close this window to finish. "
+            "ValoUploader then runs in the tray, next to the clock.")).pack(anchor="w")
+        ttk.Button(panel, text="Close", command=root.destroy).pack(anchor="e", pady=(8, 0))
+
+    buttons = ttk.Frame(form)
     buttons.pack(anchor="e", pady=(8, 0))
     ttk.Button(buttons, text="Cancel", command=root.destroy).pack(side="left", padx=4)
     ttk.Button(buttons, text="Save", command=save).pack(side="left")
