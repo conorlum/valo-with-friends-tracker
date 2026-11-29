@@ -159,6 +159,19 @@ def test_take_late_pair_after_lone_entry():
     assert take["start"] == 30 and len(take["entrants"]) == 2
 
 
+def test_no_take_when_the_site_was_planted_before_the_run_began():
+    by = {1: {"A": ent(5)}, 2: {"A": ent(15)}, 3: {"A": ent(16)}}
+    assert ed.takes(by, 9, "A", {}, 100) == []
+    assert ed.takes(by, 15, "A", {}, 100) == []                      # planted as the run began: not a take either
+    miss = ed.misses("A", ed.takes(by, 9, "A", {}, 100), by)
+    assert miss["site"] == "A" and set(miss["entries"]) == {1, 2, 3}
+    (before,) = ed.takes(by, 15.5, "A", {}, 100)                     # a run that began before the plant is unchanged
+    assert before["start"] == 15 and (before["end"], before["end_reason"]) == (15.5, "plant")
+    other = {1: {"A": ent(5), "B": ent(20)}, 2: {"A": ent(15), "B": ent(21)}, 3: {"A": ent(16)}}
+    (b,) = ed.takes(other, 9, "A", {}, 100)                          # another site's take is unchanged
+    assert b["site"] == "B" and b["start"] == 20 and b["end_reason"] == "decided"
+
+
 def test_take_end_plant_and_wiped():
     by = {1: {"A": ent(10)}, 2: {"A": ent(12)}}
     (t1,) = ed.takes(by, 25, "A", {}, 100)

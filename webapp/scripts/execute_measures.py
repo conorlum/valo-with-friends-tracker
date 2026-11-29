@@ -12,7 +12,9 @@ from app.services import util_model
 
 from execute_detect import UTIL_PRE_S, _landed
 
-PAYOFF_HOWS = frozenset({"blind", "stun", "concuss"})   # to be checked against real data by a later item
+# Real util.json spells the statuses `blind` and `concussed` (checked against 101 replays); no `stun` row exists, and
+# nearsighted/reveal/slowed/etc. are not payoff. "stun" and "concuss" are kept as harmless older spellings.
+PAYOFF_HOWS = frozenset({"blind", "stun", "concuss", "concussed"})
 
 
 def _first_signal(cast: dict, key: str):

@@ -134,7 +134,8 @@ def entries(track, alive, t_decided, regions, entrances_by_site) -> dict[str, di
 
 def takes(entries_by_slot, t_plant, plant_site, deaths, t_decided) -> list[dict]:
     """R5: per site, the first run of entries each at most TAKE_GAP_S after the one before, from its first entry
-    that has such a follower. Ends at the plant on that site, the last attacker's death, or `t_decided`.
+    that has such a follower. Ends at the plant on that site, the last attacker's death, or `t_decided`. A site
+    planted at or before that first entry has no take (the round is a miss there, not a later take).
 
     "Wiped" needs every attacker of the round dead, and attackers are known only from the keys of
     `entries_by_slot` and `deaths`: the caller must give every attacker of the round a key in `entries_by_slot`
@@ -155,6 +156,8 @@ def takes(entries_by_slot, t_plant, plant_site, deaths, t_decided) -> list[dict]
             if row[0] - run[-1][0] > TAKE_GAP_S:
                 break
             run.append(row)
+        if t_plant is not None and plant_site == site and t_plant <= run[0][0]:
+            continue   # planted before the run began: attackers walking in after the plant are not a take
         end, reason = t_decided, "decided"
         if attackers and all(s in deaths for s in attackers) and max(deaths.values()) < end:
             end, reason = max(deaths.values()), "wiped"

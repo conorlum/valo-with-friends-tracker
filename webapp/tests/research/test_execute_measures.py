@@ -83,6 +83,11 @@ def test_payoff():
     stun = [cast_with({"target": 5, "how": "stun", "t0": 12.0, "t1": 14.0})]
     assert em.payoff(take(), stun, [{"t": 13.0, "killer": 6, "victim": 5}], DEF) == 0
     assert em.payoff(take(), stun, [{"t": 13.0, "killer": 1, "victim": 5}], DEF) == 1
+    conc = [cast_with({"target": 5, "how": "concussed", "t0": 12.0, "t1": 14.0})]   # the real util.json spelling
+    assert em.payoff(take(), conc, [{"t": 13.0, "killer": 1, "victim": 5}], DEF) == 1
+    for how in ("nearsighted", "nearsight", "reveal", "slowed", "hindered", "suppressed"):
+        weak = [cast_with({"target": 5, "how": how, "t0": 12.0, "t1": 14.0})]
+        assert em.payoff(take(), weak, [{"t": 13.0, "killer": 1, "victim": 5}], DEF) == 0
     assert em.payoff(take(), util, [{"t": 13.0, "killer": 1, "victim": 2}], DEF) == 0
     assert em.payoff(take(), util, [{"t": 30.0, "killer": 1, "victim": 5}], DEF) == 0
     assert em.payoff(take(), util, [{"t": 13.0, "killer": None, "victim": 5}], DEF) == 0
