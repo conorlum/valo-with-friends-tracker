@@ -181,6 +181,31 @@ def test_condense_failure_key_resolved_only_by_that_replay(health):
     assert ("resolve", "loop_failed", "control-value:condense:7") in health
 
 
+def test_partial_failure_is_recorded_with_its_count_and_not_resolved(health):
+    """R1 F12: "ok:N:failed=M:<why>" is a record under the replay's condense key, never a resolve, and no retry."""
+    rig = Rig(ids=[7], condense_status={7: "ok:3:failed=2:ValueError: bad blob"})
+    cooling = {}
+    counts = rig.run(failed_until=cooling)
+    assert ("record", "loop_failed", "control-value:condense:7", "2 rounds failed (3 ok): ValueError: bad blob") in health
+    assert not any(c[0] == "resolve" and c[2] == "control-value:condense:7" for c in health)
+    assert counts["ok"] == 1 and cooling == {}                    # not cooled down: the failed rows are not retried anyway
+
+
+def test_a_later_condense_with_no_failed_rounds_resolves_the_partial_failure(health):
+    rig = Rig(ids=[7], condense_status={7: "ok:3:failed=1:boom"})
+    rig.run()
+    health.clear()
+    rig2 = Rig(ids=[7], condense_status={7: "ok:4"})
+    rig2.run()
+    assert ("resolve", "loop_failed", "control-value:condense:7") in health
+    assert not any(c[0] == "record" for c in health)
+
+
+def test_a_skipped_condense_neither_records_nor_resolves(health):
+    Rig(ids=[7], condense_status={7: "skipped:current"}).run()
+    assert health == []
+
+
 def test_start_is_none_in_demo_and_when_switch_off(monkeypatch):
     monkeypatch.setattr(threading.Thread, "start", lambda *a: pytest.fail("thread started"))
     monkeypatch.setattr(settings, "demo_mode", True)

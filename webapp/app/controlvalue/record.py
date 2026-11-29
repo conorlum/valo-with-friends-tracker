@@ -128,6 +128,7 @@ def build_record(*, frames, unknown_a, unknown_b, times, walk, t_decided, t_end,
     series = rules.area_series(kept, ca.members, times)
     control = rules.area_window_control(series, cells_in, times, wins)
     found = rules.contests(series, cells_in, times, t_dec)
+    contested = rules.area_window_contested(series, cells_in, times, wins)
 
     cells_part = {}
     win_rows = []
@@ -143,6 +144,7 @@ def build_record(*, frames, unknown_a, unknown_b, times, walk, t_decided, t_end,
             "key": w.key, "label": w.label, "start": float(w.start), "end": float(w.end),
             "alive": _alive_at(steps, w.end, False, attack_idx),
             "areas": {n: (side_of[g] if g is not None else None) for n, g in control[w.key].items()},
+            "contested_areas": sorted(n for n, flag in contested[w.key].items() if flag),
         })
     contest_rows = {}
     for name, rows in found.items():

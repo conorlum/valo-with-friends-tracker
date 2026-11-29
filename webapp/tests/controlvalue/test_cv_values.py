@@ -22,7 +22,7 @@ def _pack(cells):
 
 
 def make_round(match, winner, held, windows=("pre:0",), n_cells=16, alive=(5, 5), plant=None,
-               areas=None, contests=None, offset=0.0, covered=True):
+               areas=None, contests=None, offset=0.0, covered=True, con_areas=None):
     """held: {window_key: set of cells held by attack} or a set used for every window."""
     wins = []
     for i, key in enumerate(windows):
@@ -30,7 +30,7 @@ def make_round(match, winner, held, windows=("pre:0",), n_cells=16, alive=(5, 5)
         wins.append({
             "key": key, "label": key, "start": 10.0 * i, "end": 10.0 * i + 10.0, "alive": list(alive),
             "cells": {"attack": _pack(h), "defense": _pack(()), "contested": _pack(())},
-            "areas": (areas or {}),
+            "areas": (areas or {}), "contested_areas": list(con_areas or ()),
         })
     rec = {"v": 1, "plant": plant, "t_decided": 100.0, "winner": winner, "windows": wins,
            "contests": contests or {}, "players": {}, "areas": sorted((areas or {}).keys()),
@@ -165,6 +165,37 @@ def test_any_counts_distinct_rounds():
     s = out["cells"][("attack", "any")]
     assert s["n_held"][j] == 11
     assert s["n_other"][j] == 12 + 1
+
+
+def _share_rounds(con_every, areas):
+    rounds = []
+    for m in range(3):
+        for i in range(4):
+            rounds.append(make_round(m, "attack" if i % 2 else "defense", {3}, areas=areas,
+                                     con_areas=["A"] if con_every(i) else None))
+    return rounds
+
+
+def test_area_contested_share_is_the_share_of_windows_it_was_contested_d12():
+    out = values.build(_share_rounds(lambda i: i < 2, {"A": None}), {})        # contested in 6 of 12 windows
+    for side in ("attack", "defense"):
+        assert out["meta"]["areas"][side]["pre:0"]["A"]["contested_share"] == 0.5
+        assert out["meta"]["areas"][side]["any"]["A"]["contested_share"] == 0.5
+
+
+def test_an_area_nobody_ever_claimed_has_a_contested_share_of_zero():
+    out = values.build(_share_rounds(lambda i: False, {"A": None}), {})        # nobody controlled it, never contested
+    assert out["meta"]["areas"]["attack"]["pre:0"]["A"]["contested_share"] == 0.0
+
+
+def test_an_area_held_by_a_side_is_not_contested_and_old_records_read_zero():
+    out = values.build(_share_rounds(lambda i: False, {"A": "attack"}), {})
+    assert out["meta"]["areas"]["defense"]["pre:0"]["A"]["contested_share"] == 0.0
+    rounds = _share_rounds(lambda i: True, {"A": None})
+    for r in rounds:
+        for w in r.record["windows"]:
+            del w["contested_areas"]                                            # a record made before this field
+    assert values.build(rounds, {})["meta"]["areas"]["attack"]["pre:0"]["A"]["contested_share"] == 0.0
 
 
 def test_any_pools_every_window():

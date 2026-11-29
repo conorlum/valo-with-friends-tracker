@@ -187,6 +187,20 @@ def area_window_control(series, cells, times, windows_):
     return out
 
 
+def _claimed_contested(rows, cells):
+    """bool[T]: D12 / R6's contested test per tick: at least half the area claimed and neither side meets the rule."""
+    rows = np.asarray(rows, dtype=float)
+    claimed = (rows[:, 0] + rows[:, 1] + rows[:, 2]) / cells if cells else np.zeros(len(rows))
+    return (claimed >= CLAIMED - _EPS) & (_meets_array(rows, cells) == _NONE)
+
+
+def area_window_contested(series, cells, times, windows_):
+    """{window key: {area: bool}}: the area was contested (D12) at any tick in force over the window (R3's ticks)."""
+    flags = {name: _claimed_contested(rows, cells[name]) for name, rows in series.items()}
+    return {w.key: {name: bool(f[ticks_in_force(times, w.start, w.end)].any()) for name, f in flags.items()}
+            for w in windows_}
+
+
 def _events_for(meets, times, t_decided):
     """[(t, group)] from the per-tick meets array, ticks <= t_decided only."""
     events = []
@@ -222,8 +236,7 @@ def control_events(series, cells, times, t_decided):
 def _contests_for(rows, cells, times, t_decided):
     meets = _meets_array(rows, cells)
     events = _events_for(meets, times, t_decided)
-    claimed = (rows[:, 0] + rows[:, 1] + rows[:, 2]) / cells if cells else np.zeros(len(rows))
-    contested = (claimed >= CLAIMED - _EPS) & (meets == _NONE)
+    contested = _claimed_contested(rows, cells)
     out = []
     prev = False
     open_until = -np.inf  # a new contest may start at t >= open_until

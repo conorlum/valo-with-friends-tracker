@@ -35,7 +35,7 @@
 <div class="card"><p>no build yet</p></div>
 {% else %}
 <p class="page-meta">Built from {{ meta.rounds }} rounds in {{ meta.matches }} matches (n). Left out: {{ meta.left_out_uncovered }} rounds from matches the win model did not cover, {{ meta.left_out_no_winner }} rounds with no winner.</p>
-{% if map_check %}<p class="page-meta" data-map-check>Map check: {{ map_check }}. Nothing is hidden.</p>{% endif %}
+<p class="page-meta" data-map-check{% if not map_check %} hidden{% endif %}>{% if map_check %}Map check: {{ map_check }}. Nothing is hidden.{% endif %}</p>
 
 <div class="tab-row">
   {% for s in ("attack", "defense") %}<a class="tab-btn{% if side == s %} active{% endif %}" data-side="{{ s }}" href="{{ links.sides[s] }}">{{ s | capitalize }}</a>{% endfor %}

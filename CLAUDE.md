@@ -361,6 +361,28 @@ Everyone or Friends, Hold or Retake, filtered by layout, site and named plant sp
   and `?filter=`. A side shows only with >= 20 replay post-plants; per map/site/side rows show from 8.
 - After merge, once the gap re-run has caught up, open `/plants/Sunset/postplant` and a tracked player's page.
 
+### Map control value
+
+What holding ground (cells, then named areas) is worth in round-win points, from replays, with intervals and a
+minimum-n rule. The page is `/control-value` (maps with a build) and `/control-value/{map_name}` (cells, areas and
+contested views, a side, a window slider; `cells.json` beside it). It reads the stored build only and never condenses
+or builds; it 404s on the demo. The code is `app/controlvalue/` (pure: `rules.py`, `record.py`, `values.py`) and
+`app/services/control_value_store.py`.
+
+- Three tables (migration 0039): `replay_round_control_value` (one condensed record per replay round),
+  `control_value_builds` (one stored build per layout, with its corpus key) and `control_value_build_cells`
+  (that build's cell slices per side and window). The records come from the control rows, so a control recompute
+  makes them stale and the loop redoes them.
+- The loop (`app/services/control_value_sweep.py`) runs in the web process every 30 s after a 60 s delay: it condenses
+  up to 2 replays, then builds one layout whose corpus key moved and whose records have been quiet for 120 s. It
+  starts only when `CONTROL_VALUE_AUTO` is set (on in `render.yaml`) and never in demo mode.
+- `scripts/control_value.py measure | status | show` is the owner's read-only command, run through
+  `scripts/with_friends_db.py --read-only`: `measure` condenses and builds in memory and writes a product file per
+  layout, `status` compares stored and current corpus keys, `show` prints a stored build's areas.
+- Bump `record.RULES_VERSION` on a rules edit (anything that changes what a record holds), and
+  `values.CALCULATION_VERSION` on a calculation edit (labels, ridge and bootstrap settings, minimum n). Nothing
+  pins either to the code yet, so the bump is on the editor.
+
 ### Running the webapp locally
 
 ```

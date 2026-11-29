@@ -111,7 +111,7 @@ class MatchSamples(NamedTuple):
     held: np.ndarray        # bool[N, J]: the side held the cell for the whole window
     con: np.ndarray         # bool[N, J]: the cell was contested in the window
     a_held: np.ndarray      # bool[N, A]: the side controlled the area
-    a_none: np.ndarray      # bool[N, A]: nobody controlled the area
+    a_con: np.ndarray       # bool[N, A]: the area was contested (D12: half claimed, neither side at 90%)
 
 
 def _walk_cells(record) -> np.ndarray:
@@ -160,7 +160,9 @@ def _side_samples(counted, side, model, walk_all, area_names, window_keys) -> li
                 for name, s in w["areas"].items():
                     if name in a_pos:
                         ah[a_pos[name]] = s == side
-                        an[a_pos[name]] = s is None
+                for name in w.get("contested_areas") or ():       # absent in a record made before the field
+                    if name in a_pos:
+                        an[a_pos[name]] = True
                 rows.append((w_pos[w["key"]], rid, (won - e) * 100.0, e, won, held, con, ah, an))
         if not rows:
             continue
@@ -229,7 +231,7 @@ def _blocks(per_match, wcode=None, cells=True) -> list:
         if cells:
             out.append((res, rid, m.held[keep], m.con[keep]))
         else:
-            out.append((res, rid, m.a_held[keep], m.a_none[keep]))
+            out.append((res, rid, m.a_held[keep], m.a_con[keep]))
     return out
 
 

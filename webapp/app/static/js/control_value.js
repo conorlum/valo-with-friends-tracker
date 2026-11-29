@@ -27,7 +27,46 @@ function cellAt(px, py, size, turns) {
   return cy * GRID + cx;
 }
 
-if (typeof module !== "undefined") module.exports = { strength: strength, signed: signed, cellAt: cellAt };
+var NO_DATA = "data doesn't support this yet";
+
+// The hover text for walk index i under the shown view, or null for no tip. `data` is one cells.json and `byName`
+// its table rows by area name. Cells: the cell's own figures. Areas: the hovered area's own figures (the same rows
+// the table shows), and no tip outside any area. Contested: the cell's contested share as a percentage.
+function tipText(view, i, data, byName) {
+  var name = data.area[i] >= 0 ? data.areas[data.area[i]] : null;
+  if (view === "areas") {
+    if (!name) return null;
+    var row = byName[name];
+    if (!row || row.label_key === "no_data") return name + ": " + NO_DATA;
+    var text = name + ": " + row.value + " pts, interval " + row.interval + ", " + row.n;
+    return row.label_key === "value" ? text : text + ", " + row.label;
+  }
+  if (view === "contested") {
+    return Math.round((data.contested[i] || 0) * 100) + "% of windows contested";
+  }
+  var cell = data.label[i] === 0 ? NO_DATA
+    : signed(data.value[i]) + " pts, interval " + signed(data.lo[i]) + " to " + signed(data.hi[i]) +
+      ", n=" + data.n_held[i] + " held, n=" + data.n_other[i] + " other";
+  return (name ? name + ": " : "") + cell;
+}
+
+// The map check line for one side's note ("" when that side has none).
+function mapCheckText(note) {
+  return note ? "Map check: " + note + ". Nothing is hidden." : "";
+}
+
+// Fill the map check element for the side now shown, hiding it when the side has no note.
+function applyMapCheck(el, note) {
+  if (!el) return;
+  var text = mapCheckText(note);
+  el.textContent = text;
+  el.hidden = !text;
+}
+
+if (typeof module !== "undefined") {
+  module.exports = { strength: strength, signed: signed, cellAt: cellAt, tipText: tipText,
+                     mapCheckText: mapCheckText, applyMapCheck: applyMapCheck };
+}
 
 if (typeof document !== "undefined" && document.getElementById("cv-canvas")) (function () {
   var canvas = document.getElementById("cv-canvas");
@@ -160,6 +199,7 @@ if (typeof document !== "undefined" && document.getElementById("cv-canvas")) (fu
       byName = {};
       json.rows.forEach(function (r) { byName[r.name] = r; });
       fillTable(json.rows);
+      applyMapCheck(document.querySelector("[data-map-check]"), json.map_check);
       draw();
     }).catch(function () { /* keep what is drawn */ });
   }
@@ -204,12 +244,9 @@ if (typeof document !== "undefined" && document.getElementById("cv-canvas")) (fu
     var px = (e.clientX - rect.left) / rect.width * S, py = (e.clientY - rect.top) / rect.height * S;
     var cell = cellAt(px, py, S, turns), i = cell < 0 ? undefined : index[cell];
     if (i === undefined) { tip.hidden = true; return; }
-    var text;
-    if (data.label[i] === 0) text = "data doesn't support this yet";
-    else text = signed(data.value[i]) + " pts, interval " + signed(data.lo[i]) + " to " + signed(data.hi[i]) +
-      ", n=" + data.n_held[i] + " held, n=" + data.n_other[i] + " other";
-    var name = data.area[i] >= 0 ? data.areas[data.area[i]] : null;
-    tip.textContent = (name ? name + ": " : "") + text;
+    var text = tipText(state.view, i, data, byName);
+    if (text === null) { tip.hidden = true; return; }
+    tip.textContent = text;
     tip.style.left = Math.min(e.clientX - rect.left + 12, rect.width - 120) + "px";
     tip.style.top = (e.clientY - rect.top + 12) + "px";
     tip.hidden = false;

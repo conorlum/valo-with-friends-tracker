@@ -191,6 +191,32 @@ def test_cells_json_returns_the_arrays_and_walk_with_nulls(env):
     assert any_window["window"] == "any"
 
 
+def test_cells_json_carries_the_sides_map_check_note(env):
+    """R1 F7: the client redraws the 'Map check' line on a side change, so each side's own note comes with the cells."""
+    attack = json.loads(router.cells_json(_request(query=b"side=attack"), "Ascent", db=env).body)
+    defense = json.loads(router.cells_json(_request(query=b"side=defense"), "Ascent", db=env).body)
+    assert attack["map_check"] == "areas do not improve out-of-fold prediction"
+    assert defense["map_check"] == "areas improve out-of-fold prediction"
+
+
+def test_cells_json_map_check_is_null_when_a_side_has_no_note(env):
+    meta = _meta()
+    meta["map_check"] = {"attack": {"note": "x"}, "defense": {}}
+    env.query(ControlValueBuild).update({"meta": zlib.compress(json.dumps(meta).encode())})
+    env.commit()
+    store.clear_cache()
+    assert json.loads(router.cells_json(_request(query=b"side=defense"), "Ascent", db=env).body)["map_check"] is None
+    page = _map(env, query=b"side=defense")
+    assert re.search(r"<p[^>]*data-map-check[^>]*\bhidden\b", page)       # the element stays, so the script can fill it
+
+
+def test_map_page_keeps_the_map_check_element_for_the_script(env):
+    page = _map(env)
+    found = re.search(r"<p[^>]*data-map-check[^>]*>(.*?)</p>", page, flags=re.S)
+    assert found and "areas do not improve out-of-fold prediction" in found.group(1)
+    assert "hidden" not in found.group(0).split(">")[0]
+
+
 def test_demo_mode_is_404_on_all_three(env, monkeypatch):
     monkeypatch.setattr(settings, "demo_mode", True)
     monkeypatch.setitem(templates.env.globals, "demo_mode", True)

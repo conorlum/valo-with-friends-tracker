@@ -2,7 +2,8 @@
 
 Every 30 s, after a 60 s delay, condense up to two linked replays into per-round records, then give the first map
 layout whose values are due (its corpus key moved and the records are quiet) one rebuild. Deploy drain is checked
-before each unit of work. Failures are Site health `loop_failed` rows under the loop's own keys; a failed replay
+before each unit of work. Failures are Site health `loop_failed` rows under the loop's own keys (a replay with some
+failed rounds records one too, with the count, and clears only when a later condense has none); a failed replay
 cools down in memory for six hours, and a layout's build gets three tries per corpus key. Requests never condense or
 build. Off unless CONTROL_VALUE_AUTO, and never in demo mode.
 """
@@ -10,6 +11,7 @@ build. Off unless CONTROL_VALUE_AUTO, and never in demo mode.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 
@@ -26,6 +28,9 @@ PER_PASS = 2
 RETRY_AFTER_S = 6 * 3600
 BUILD_TRIES = 3
 ALLOWED_S = 900          # a pass with a long build is not "quiet" (F14)
+
+
+_PARTIAL = re.compile(r"ok:(?P<ok>\d+):failed=(?P<failed>\d+):(?P<why>.*)\Z", re.S)   # condense_replay's partial form
 
 
 def _reason(status: str) -> str:
@@ -66,7 +71,12 @@ def _condense_all(session_factory, stop, failed_until, now, counts, select, cond
             failed_until[replay_id] = now + RETRY_AFTER_S
             site_health.record("loop_failed", key, _reason(status))
         elif status.startswith("ok"):
-            site_health.resolve("loop_failed", key)
+            partial = _PARTIAL.match(status)
+            if partial:     # some rounds failed: their rows are stored, not retried; the replay stays on the page
+                site_health.record("loop_failed", key,
+                                   f"{partial['failed']} rounds failed ({partial['ok']} ok): {partial['why']}")
+            else:
+                site_health.resolve("loop_failed", key)
         name = status.split(":")[0]
         counts[name] = counts.get(name, 0) + 1
     return True

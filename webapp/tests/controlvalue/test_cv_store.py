@@ -236,11 +236,121 @@ def test_one_corrupt_blob_fails_that_round_only(env):
     s = seed(env.db, rounds=(1, 2, 3))
     env.db.execute(sa.update(ReplayRoundControl).where(ReplayRoundControl.round_number == 2).values(data=b"junk"))
     env.db.commit()
-    assert store.condense_replay(env.factory, s.replay.id) == "ok:2"
+    status = store.condense_replay(env.factory, s.replay.id)
+    assert status.startswith("ok:2:failed=1:")                 # R1 F12: the partial failure is in the status
     rows = records(env, s.replay.id)
     assert [rows[n].status for n in (1, 2, 3)] == ["ok", "failed", "ok"]
-    assert rows[2].error
+    assert rows[2].error and status.endswith(rows[2].error)
     assert store.pending_replay_ids(env.db, 5, set()) == []
+
+
+def test_a_clean_condense_is_still_plain_ok_n_and_a_second_run_is_skipped(env):
+    s = seed(env.db, rounds=(1, 2))
+    assert store.condense_replay(env.factory, s.replay.id) == "ok:2"
+
+
+# ---- R1 F6: one fingerprint read, written to both columns -----------------
+
+def _interleave(env, monkeypatch, change):
+    """Run `change(session)` after condense's own fingerprint read and before replay_inputs' read."""
+    real = store.replay_inputs
+
+    def wrapped(db, replay, rounds=None):
+        with env.factory() as other:
+            change(other)
+            other.commit()
+        return real(db, replay, rounds=rounds)
+
+    monkeypatch.setattr(store, "replay_inputs", wrapped)
+    return real
+
+
+def test_control_row_rewritten_between_the_two_reads_leaves_a_current_record(env, monkeypatch):
+    s = seed(env.db)
+    rid = s.replay.id
+    CFP[(rid, 1)] = "newer"
+    real = _interleave(env, monkeypatch, lambda o: o.execute(
+        sa.update(ReplayRoundControl).where(ReplayRoundControl.replay_id == rid).values(fingerprint="newer")))
+    assert store.condense_replay(env.factory, rid) == "ok:1"
+    row = records(env, rid)[1]
+    assert row.control_fingerprint == "newer"                   # the one the blob was read with
+    monkeypatch.setattr(store, "replay_inputs", real)
+    assert store.pending_replay_ids(env.db, 5, set()) == []     # not flagged forever
+    assert store.condense_replay(env.factory, rid) == "skipped:current"
+    assert [(r.replay_id, r.round_number) for r, _ in store.current_rounds(env.db, KEY, with_data=False)] == [(rid, 1)]
+
+
+def test_a_round_no_longer_ok_at_the_second_read_writes_no_stale_row(env, monkeypatch):
+    s = seed(env.db, rounds=(1, 2))
+    rid = s.replay.id
+    real = _interleave(env, monkeypatch, lambda o: o.execute(
+        sa.update(ReplayRoundControl).where(ReplayRoundControl.replay_id == rid,
+                                            ReplayRoundControl.round_number == 2).values(status="failed")))
+    assert store.condense_replay(env.factory, rid) == "ok:1"
+    rows = records(env, rid)
+    assert sorted(rows) == [1] and rows[1].status == "ok"
+    monkeypatch.setattr(store, "replay_inputs", real)
+    assert store.pending_replay_ids(env.db, 5, set()) == []     # the non-ok control row is not pending work
+
+
+def test_every_round_gone_between_the_reads_is_skipped_not_an_error(env, monkeypatch):
+    s = seed(env.db)
+    rid = s.replay.id
+    real = _interleave(env, monkeypatch, lambda o: o.execute(
+        sa.update(ReplayRoundControl).where(ReplayRoundControl.replay_id == rid).values(status="failed")))
+    assert store.condense_replay(env.factory, rid).startswith("skipped:")
+    assert records(env, rid) == {}
+
+
+def test_a_failed_round_stores_the_fingerprint_for_the_control_row_it_was_read_with(env, monkeypatch):
+    s = seed(env.db, unknown=False)
+    rid = s.replay.id
+    CFP[(rid, 1)] = "newer"
+    real = _interleave(env, monkeypatch, lambda o: o.execute(
+        sa.update(ReplayRoundControl).where(ReplayRoundControl.replay_id == rid).values(fingerprint="newer")))
+    assert store.condense_replay(env.factory, rid) == "failed:no unknown streams"
+    row = records(env, rid)[1]
+    assert row.control_fingerprint == "newer" and row.status == "failed"
+    monkeypatch.setattr(store, "replay_inputs", real)
+    assert store.pending_replay_ids(env.db, 5, set()) == []
+
+
+# ---- R1 F4: the full check does not stop at the first pass ------------------
+
+def test_a_change_only_python_can_see_reaches_every_replay_in_ceil_n_over_limit_passes(env, monkeypatch):
+    limit = 2
+    n = limit * store.PENDING_FACTOR + 3
+    clock = [0.0]
+    monkeypatch.setattr(store, "_clock", lambda: clock[0])
+    for i in range(1, n + 1):
+        store.condense_replay(env.factory, seed(env.db, i).replay.id)
+    assert store.pending_replay_ids(env.db, limit, set()) == []
+    table = {KEY: CALLOUTS[KEY] + [{"name": "W", "u": _u(28), "v": V, "super": "A"}]}
+    monkeypatch.setattr(areas, "_table", lambda: table)         # the areas hash moves: SQL cannot see it
+    clock[0] = store.FULL_CHECK_EVERY_S + 1                     # the hourly full check is due
+    passes = 0
+    while True:
+        ids = store.pending_replay_ids(env.db, limit, set())
+        if not ids:
+            break
+        passes += 1
+        assert passes <= -(-n // limit), "more passes than ceil(N / limit)"
+        for rid in ids:
+            assert store.condense_replay(env.factory, rid).startswith("ok")
+    assert passes == -(-n // limit)
+    assert len(store.current_rounds(env.db, KEY, with_data=False)) == n
+
+
+def test_the_full_check_runs_hourly_again_once_a_pass_has_found_nothing_left(env, monkeypatch):
+    for i in range(1, 4):
+        store.condense_replay(env.factory, seed(env.db, i).replay.id)
+    calls = []
+    real = store._moved_fingerprints
+    monkeypatch.setattr(store, "_moved_fingerprints", lambda db, ids, cache: calls.append(len(ids)) or real(db, ids, cache))
+    store.pending_replay_ids(env.db, 2, set())
+    store.pending_replay_ids(env.db, 2, set())
+    assert calls == [3, 3]                                      # 3 <= limit * 4 either way
+    assert store._last_full is not None                         # the check completed with nothing over the limit
 
 
 # ---- current rounds -------------------------------------------------------
@@ -379,11 +489,12 @@ def test_usage_counts_only_rounds_with_a_circle_player_on_that_side(env):
     assert both["defense"]["pre:0"]["X"] == {"held": 2, "n": 2}
 
 
-def test_usage_any_pools_every_window_of_every_circle_round(env, monkeypatch):
+def test_usage_any_counts_distinct_circle_rounds_held_in_at_least_one_window(env, monkeypatch):
+    """R1 F8: "any" is a share of rounds (R18), not of (round, window) pairs; per-window figures are unchanged."""
     s = seed(env.db, rounds=(1, 13))
     store.condense_replay(env.factory, s.replay.id)
     me = s.players[0].id
-    holders = [["attack", "defense"], ["attack", "attack", "defense"]]        # 2 windows, then 3
+    holders = [["defense", "defense"], ["attack", "attack", "defense"]]       # 2 windows, then 3
     calls = []
 
     def fake(data, states):
@@ -394,8 +505,11 @@ def test_usage_any_pools_every_window_of_every_circle_round(env, monkeypatch):
 
     monkeypatch.setattr(record, "decode", fake)
     got = store.usage(env.db, KEY, me)
-    assert got["attack"]["any"]["X"] == {"held": 3, "n": 5}
-    assert got["defense"]["any"]["X"] == {"held": 2, "n": 5}
+    assert got["attack"]["any"]["X"] == {"held": 1, "n": 2}       # held in round 2 only; 2 rounds, not 5 windows
+    assert got["defense"]["any"]["X"] == {"held": 2, "n": 2}
+    assert got["attack"]["pre:0"]["X"] == {"held": 1, "n": 2}     # per-window figures as before
+    assert got["attack"]["pre:2"]["X"] == {"held": 0, "n": 1}
+    assert got["defense"]["pre:2"]["X"] == {"held": 1, "n": 1}
 
 
 def test_usage_for_a_viewer_with_no_rounds_is_zeros(env):

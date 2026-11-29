@@ -58,6 +58,43 @@ def test_synthetic_round_hand_values():
     assert r["winner"] == "attack" and r["plant"] is None
 
 
+def test_windows_store_the_areas_that_were_contested_d12():
+    r = _round()
+    assert [w["contested_areas"] for w in r["windows"]] == [["Z"], ["Z"]]       # Z is contested; X and Y are held
+    assert decode(None, encode(r)[1])["windows"][0]["contested_areas"] == ["Z"]   # usage reads this part
+
+
+def _round_with_z(z_states):
+    times = [float(t) for t in range(13)]
+    frames = np.zeros((13, 30), dtype=np.uint8)
+    frames[:, 0:10] = 3
+    frames[:, 10:20] = 6
+    frames[:, 20:30] = np.array(z_states, dtype=np.uint8)[:, None]
+    unk = np.zeros((13, 30), dtype=bool)
+    return build_record(
+        frames=frames, unknown_a=unk, unknown_b=unk, times=times, walk=list(range(30)), t_decided=12.0, t_end=12.0,
+        group_side=SIDES, cell_areas=_areas3(), alive_steps=[[0, 5, 5]], attack_team="team-2", plant=None,
+        winner_side="attack", side_players={"attack": [1], "defense": [2]})
+
+
+def test_an_area_nobody_claimed_is_not_contested():
+    r = _round_with_z([0] * 13)                      # state 0 everywhere in Z: no one is on it
+    assert [w["areas"]["Z"] for w in r["windows"]] == [None, None]
+    assert [w["contested_areas"] for w in r["windows"]] == [[], []]
+
+
+def test_an_area_one_side_holds_is_not_contested():
+    r = _round_with_z([3] * 13)                      # A holds Z: claimed, and one side is at 100%
+    assert [w["contested_areas"] for w in r["windows"]] == [[], []]
+
+
+def test_contested_at_any_tick_in_force_counts_for_that_window_only():
+    states = [3] * 13
+    states[6] = states[7] = 8                         # contested at 6 s and 7 s: inside window 5-10 s only
+    r = _round_with_z(states)
+    assert [w["contested_areas"] for w in r["windows"]] == [[], ["Z"]]
+
+
 def test_round_trip_and_grid_positions():
     r = _round(walk=[5, 130, 9000] + list(range(20, 47)))  # 30 walk entries
     # walk index 1 -> grid cell 130 held by A (defense): frames column 1 is state 3

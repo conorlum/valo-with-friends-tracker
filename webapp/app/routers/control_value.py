@@ -106,6 +106,11 @@ def _rows(meta: dict, side: str, window: str, usage: dict | None) -> list:
     return rows
 
 
+def _map_check(meta, side: str):
+    """The side's map check note (R13 is per side), or None."""
+    return (((meta or {}).get("map_check") or {}).get(side) or {}).get("note") or None
+
+
 def _viewer_usage(db, request, asset_key):
     viewer = get_current_player(request, db)
     return None if viewer is None else store.usage(db, asset_key, viewer.id)
@@ -166,7 +171,7 @@ def cells_json(request: Request, map_name: str, db: Session = Depends(get_db)):
         "value": _array(piece["value"]), "lo": _array(piece["lo"]), "hi": _array(piece["hi"]),
         "contested": _array(piece["contested"], 3), "n_held": [int(x) for x in piece["n_held"]],
         "n_other": [int(x) for x in piece["n_other"]], "label": [int(x) for x in piece["label"]],
-        "areas": names, "area": leaf,
+        "areas": names, "area": leaf, "map_check": _map_check(meta, side),
         "rows": _rows(meta, side, window, _viewer_usage(db, request, asset_key)),
     })
 
@@ -202,7 +207,7 @@ def control_value_map(request: Request, map_name: str, db: Session = Depends(get
         "side": side, "view": view, "window": window, "windows": windows,
         "window_index": next(i for i, w in enumerate(windows) if w["key"] == window),
         "rows": rows, "logged_in": logged_in,
-        "map_check": ((meta or {}).get("map_check") or {}).get(side, {}).get("note"),
+        "map_check": _map_check(meta, side),
         "cells_url": f"{base}/cells.json{json_params}",
         "links": {"index": "/control-value",
                   "sides": {s: link(side=s) for s in SIDES},

@@ -308,8 +308,9 @@ def _error_text(exc) -> str:
 
 
 def condense_replay(session_factory, replay_id) -> str:
-    """"ok:N" (rounds written ok), "skipped:<why>" or "failed:<why>" (every round failed, or the replay could not be
-    read). One session, one commit; a round whose fingerprint is current is left alone."""
+    """"ok:N" (rounds written ok, none failed), "ok:N:failed=M:<first why>" (some rounds failed), "skipped:<why>" or
+    "failed:<why>" (every round failed, or the replay could not be read). One session, one commit; a round whose
+    fingerprint is current is left alone. Failed rows are stored (so they are not pending) and never retried here."""
     try:
         with session_factory() as db:
             replay = db.get(Replay, replay_id)
@@ -334,12 +335,17 @@ def condense_replay(session_factory, replay_id) -> str:
             ok, errors = 0, []
             now = datetime.now(timezone.utc)
             for n in todo:
+                # Everything stored for round n comes from `inputs`, the read the blob was decoded from: a control row
+                # rewritten since the first read above must not leave the two fingerprints disagreeing (R1 F6).
+                if n not in inputs.control_fps:
+                    continue            # no longer ok at the second read: it is not work for this pass
+                control_fp = inputs.control_fps[n]
                 row = db.get(ReplayRoundControlValue, (replay.id, n))
                 if row is None:
                     row = ReplayRoundControlValue(replay_id=replay.id, round_number=n)
                     db.add(row)
                 row.rules_version = record.RULES_VERSION
-                row.control_fingerprint = control_fps[n]
+                row.control_fingerprint = control_fp
                 row.computed_at = now
                 try:
                     rec, fingerprint = record_for_round(inputs, n)
@@ -351,10 +357,14 @@ def condense_replay(session_factory, replay_id) -> str:
                     logger.warning("control value record failed (replay %s round %s)", replay.id, n, exc_info=True)
                     errors.append(_error_text(exc))
                     row.status, row.error = "failed", _error_text(exc)
-                    row.fingerprint = _expected(facts, n, control_fps[n], ahash)
+                    row.fingerprint = _expected(inputs.facts, n, control_fp, inputs.areas_hash)
                     row.data = row.area_states = None
             db.commit()
-            return f"ok:{ok}" if ok else f"failed:{errors[0]}"
+            if not ok and not errors:
+                return "skipped:no control"
+            if not ok:
+                return f"failed:{errors[0]}"
+            return f"ok:{ok}" if not errors else f"ok:{ok}:failed={len(errors)}:{errors[0]}"
     except Exception as exc:
         logger.warning("control value condense failed (replay %s)", replay_id, exc_info=True)
         return f"failed:{_error_text(exc)}"
@@ -373,7 +383,9 @@ def _layout_state(cache: dict, map_name, branch) -> str | None:
 def pending_replay_ids(db, limit: int, skip=()) -> list:
     """Newest first: linked replays on an ok layout with ok control rows where a record is missing, was made under
     other rules or another control row (all three in SQL), or whose full fingerprint moved (outcome, plant, offset,
-    areas, players: compared in Python, no blobs) for at most `limit * 4` of the rest; once an hour for all of them."""
+    areas, players: compared in Python, no blobs) for at most `limit * 4` of the rest; for all of them once an hour,
+    and on every pass until a full check finds no more stale replays than `limit` (so a change only Python sees
+    reaches every replay, `limit` per pass)."""
     global _last_full
     skip = set(skip)
     stale_sql = or_(ReplayRoundControlValue.replay_id.is_(None),
@@ -397,9 +409,10 @@ def pending_replay_ids(db, limit: int, skip=()) -> list:
     full = _last_full is None or now - _last_full >= FULL_CHECK_EVERY_S
     pool = rest if full else rest[:max(1, limit) * PENDING_FACTOR]
     stale_python = _moved_fingerprints(db, pool, layout_cache)
-    if full:
-        _last_full = now
-    return sorted(set(flagged) | set(stale_python), reverse=True)[:limit]
+    found = sorted(set(flagged) | set(stale_python), reverse=True)
+    if full and len(found) <= limit:
+        _last_full = now        # done only once this pass returns every stale replay; else the next pass checks again
+    return found[:limit]
 
 
 def _moved_fingerprints(db, replay_ids, layout_cache) -> list:
@@ -618,7 +631,9 @@ def read_cells(db, asset_key, side, window_key):
 
 def usage(db, asset_key, viewer_id) -> dict:
     """{side: {window key: {area: {"held": k, "n": n}}}}: the share of the viewer's circle's rounds (a circle player
-    on that side) in which that side controlled the area (R18). Reads `area_states` only, never the cells."""
+    on that side) in which that side controlled the area (R18). Reads `area_states` only, never the cells. Per
+    window, n counts rounds with that window; "any" counts distinct rounds, held when the side controlled the area
+    in at least one window of the round."""
     key, ids = _current(db, asset_key)
     members = sorted(circle.circle_ids(db, viewer_id))
     cache_key = (asset_key, key, hashlib.sha256(",".join(map(str, members)).encode()).hexdigest())
@@ -646,11 +661,16 @@ def usage(db, asset_key, viewer_id) -> dict:
         for side in out:
             if not circle_set & set((rec.get("players") or {}).get(side) or []):
                 continue
+            round_held: dict = {}       # area -> the side controlled it in at least one window of this round
             for window in rec["windows"]:
                 for area, holder in window["areas"].items():
-                    for key in (window["key"], "any"):      # "any" pools every (round, window), as values.py does
-                        cell = out[side][key][area]
-                        cell["n"] += 1
-                        cell["held"] += 1 if holder == side else 0
+                    cell = out[side][window["key"]][area]
+                    cell["n"] += 1
+                    cell["held"] += 1 if holder == side else 0
+                    round_held[area] = round_held.get(area, False) or holder == side
+            for area, held_any in round_held.items():        # "any": distinct rounds, as values.py counts them (F11)
+                cell = out[side]["any"][area]
+                cell["n"] += 1
+                cell["held"] += 1 if held_any else 0
     _lru_put(_usage, cache_key, out, USAGE_CACHE_MAX)
     return out
