@@ -97,6 +97,25 @@ migration, route or background job.
   (crossing halftime). Comparison rounds of that player-match: every round that is neither an event round nor in
   any event's K-window. Placebo (R3): rounds r-K..r-1 that are not event rounds, compared with the same
   comparison set. Player-matches with no comparison round or no window round drop out and are counted.
+- **Rounds the replay engine rejects.** Replay acceptance decides only which rounds give outcome or comparison
+  observations (rows). Events, the kills lead and the previous round's economy tier are worked out from every
+  non-surrendered round's stats and kill events (D3 defines a multikill by the round's enemy kills), so an event in a
+  rejected round still opens its window (its accepted window rounds are outcomes, the event round gives no
+  observation, and a window round is never a comparison). Where a fact cannot be known, the affected rounds are left
+  out of both sets, never defaulted to comparison: (1) `multikill_3k`, `multikill_quick`, `multikill` and the team ace
+  are always known (kill counts, the player's own kill times, the set of enemies one player killed; a revive round
+  counts the player's enemy kills as they are listed); (2) `first_kill` is unknown for the players whose enemy kills
+  tie for the round's earliest time (two kills by one player at the same time stay that player's), and the tie is not
+  an event; (3) `clutch_won` needs who was alive in what order, which only an accepted round verifies, so in a rejected
+  round it is unknown for all ten players and no clutch is recorded there; (4) `pistol_won` / `pistol_lost` are read
+  from the outcome and unknown for all ten players if it has no winner; (5) the kills lead entering a round is the sum of
+  kills minus deaths over all earlier non-surrendered rounds, and is unknown for a player from the first round with no
+  stats row for them (or no round record) on; (6) full buy after a save reads the previous round's loadout from its
+  stats, and is unknown when that round has no stats row for the player, is absent or was surrendered (round 1 has no
+  previous round: a full buy there is a comparison round). A player-round of an unknown event, and that player's K
+  rounds after it, are neither outcomes nor comparisons for that event. Surrendered rounds stay excluded
+  everywhere (nothing was played). Not changed: streaks and comeback use each round's winner and an unreadable winner
+  still reads as "no streak".
 - **Duel expectation (D1a, R2).** p-hat = logistic on one-hot (own_alive, enemy_alive) pairs (5x5), side,
   post_plant, side x post_plant, fitted on duels from 4 of 5 match folds (fold = `match_id % 5`) and applied to
   the 5th. Duel residual = won - p-hat. Post-plant is derived as the plant being down and the kill at or after

@@ -141,8 +141,39 @@ def _half(round_number: int) -> int:
     return OVERTIME_HALF
 
 
+def _replay(match: MatchData, rd: RoundData):
+    """The replay engine's result for one round."""
+    rinput = sr.RoundInput(
+        round_id=rd.round_id, round_number=rd.round_number, outcome=rd.outcome,
+        planted=rd.planted, plant_time=rd.plant_time, exploded=rd.exploded,
+        defused=rd.defused, defuse_time=rd.defuse_time,
+        kill_events=tuple(
+            sr.KillEventInput(id=k[0], killer_match_player_id=k[1], death_match_player_id=k[2],
+                              event_time_seconds=k[3])
+            for k in rd.kill_events
+        ),
+    )
+    return sr.replay_round(match.match_id, rinput, frozenset(match.team1_mps), frozenset(match.team2_mps),
+                           sr.ReplayDiagnostics())
+
+
+def _played_rounds(match: MatchData) -> list:
+    """Every round where something was played (surrendered rounds are left out), in round order. Events, the
+    kills lead and the previous round's economy are worked out from these, whether or not the replay engine
+    accepts the round (see "Rounds the replay engine rejects" in the spec)."""
+    return [rd for rd in sorted(match.rounds, key=lambda r: r.round_number)
+            if not sr.is_surrender_round(rd.outcome)]
+
+
+def _rejected_rounds(match: MatchData) -> set:
+    """Round numbers (not surrendered) the replay engine rejects; their kill order and who was alive are not
+    verified."""
+    return {rd.round_number for rd in _played_rounds(match) if _replay(match, rd).exclusion_reason is not None}
+
+
 def build_player_rounds(match: MatchData) -> tuple[list[PlayerRound], Counter]:
-    """One PlayerRound per (match_player, round) in the rounds the replay engine accepts."""
+    """One PlayerRound per (match_player, round) in the rounds the replay engine accepts. Only these rounds
+    give outcome or comparison observations."""
     exclusions: Counter = Counter()
     team1 = frozenset(match.team1_mps)
     team2 = frozenset(match.team2_mps)
@@ -158,18 +189,7 @@ def build_player_rounds(match: MatchData) -> tuple[list[PlayerRound], Counter]:
         elif winner == Team.TEAM_2:
             score[2] += 1
 
-        diag = sr.ReplayDiagnostics()
-        rinput = sr.RoundInput(
-            round_id=rd.round_id, round_number=rd.round_number, outcome=rd.outcome,
-            planted=rd.planted, plant_time=rd.plant_time, exploded=rd.exploded,
-            defused=rd.defused, defuse_time=rd.defuse_time,
-            kill_events=tuple(
-                sr.KillEventInput(id=k[0], killer_match_player_id=k[1], death_match_player_id=k[2],
-                                  event_time_seconds=k[3])
-                for k in rd.kill_events
-            ),
-        )
-        result = sr.replay_round(match.match_id, rinput, team1, team2, diag)
+        result = _replay(match, rd)
         if result.exclusion_reason is not None:
             exclusions[result.exclusion_reason] += 1
             continue
@@ -231,28 +251,43 @@ def group_by_match_player(player_rounds) -> dict:
 EVENT_NAMES = ("multikill", "multikill_3k", "multikill_quick", "first_kill")
 
 
+def _enemy_kills(rd: RoundData, team_of: dict) -> list:
+    """The round's enemy kills in (time, id) order."""
+    return [
+        k for k in sorted(rd.kill_events, key=lambda k: (k[3], k[0]))
+        if k[1] is not None and k[1] != k[2]
+        and k[1] in team_of and k[2] in team_of and team_of[k[1]] != team_of[k[2]]
+    ]
+
+
+def _first_killers(enemy_kills: list) -> tuple:
+    """(the known first killer or None, the killers it could be when the earliest enemy kills tie in time
+    between different players). Two kills by the same player at the same time are still that player's."""
+    if not enemy_kills:
+        return None, set()
+    t0 = enemy_kills[0][3]
+    tied = {k[1] for k in enemy_kills if k[3] == t0}
+    if len(tied) > 1:
+        return None, tied
+    return enemy_kills[0][1], set()
+
+
 def events(player_rounds, match: MatchData) -> dict:
-    """{name: {(match_player_id, round_number)}} over the player-rounds given (accepted rounds only)."""
-    team_of = {mp: 1 for mp in match.team1_mps} | {mp: 2 for mp in match.team2_mps}
-    present = {(r.match_player_id, r.round_number) for r in player_rounds}
-    present_rounds = {n for _, n in present}
+    """{name: {(match_player_id, round_number)}} over every round where something was played (not surrendered),
+    whether or not the replay engine accepts it and whether or not the player has a row in it: D3 defines the
+    events by the round's enemy kills. `player_rounds` is unused (kept so callers pass the same arguments as
+    for the other event builders). A first kill whose earliest enemy kills tie in time between different
+    players is not an event; see unknown_events."""
+    team_of = _team_of(match)
     out = {name: set() for name in EVENT_NAMES}
 
-    for rd in match.rounds:
-        if rd.round_number not in present_rounds:
-            continue
-        ordered = sorted(rd.kill_events, key=lambda k: (k[3], k[0]))
-        enemy_kills = [
-            k for k in ordered
-            if k[1] is not None and k[1] != k[2]
-            and k[1] in team_of and k[2] in team_of and team_of[k[1]] != team_of[k[2]]
-        ]
+    for rd in _played_rounds(match):
+        enemy_kills = _enemy_kills(rd, team_of)
         times: dict[int, list] = defaultdict(list)
         for _id, killer, _victim, t in enemy_kills:
             times[killer].append(t)
         for mp, ts in times.items():
-            if (mp, rd.round_number) not in present:
-                continue
+            # the player's own kill times only: a tie with another player's kill does not change them
             quick_pair = any(b - a <= QUICK_DOUBLE_S + _EPS for a, b in zip(ts, ts[1:]))
             three = len(ts) >= 3
             if three:
@@ -261,10 +296,36 @@ def events(player_rounds, match: MatchData) -> dict:
                 out["multikill_quick"].add((mp, rd.round_number))
             if three or quick_pair:
                 out["multikill"].add((mp, rd.round_number))
-        if enemy_kills:
-            first = enemy_kills[0][1]
-            if (first, rd.round_number) in present:
-                out["first_kill"].add((first, rd.round_number))
+        first, _unknown = _first_killers(enemy_kills)
+        if first is not None:
+            out["first_kill"].add((first, rd.round_number))
+    return out
+
+
+def unknown_events(match: MatchData) -> dict:
+    """{name: {(match_player_id, round_number)}} for every event name (EVENT_NAMES and AFTER_ROUND_NAMES): the
+    player-rounds where it cannot be known whether the event happened. Their K-window rounds are neither
+    outcomes nor comparisons (windows(..., unknown=...)). The rules, per event (spec: "Rounds the replay
+    engine rejects"):
+      - multikill, multikill_3k, multikill_quick: always known (kill counts and the player's own kill times).
+      - first_kill: unknown for the players whose enemy kills tie for the round's earliest time.
+      - clutch_won: depends on who was alive in what order, which only an accepted round verifies; in a
+        rejected round (not surrendered) it is unknown for all ten players.
+      - team_ace: always known (the set of enemies one player killed).
+      - pistol_won / pistol_lost: unknown for all ten players when the round's winner cannot be read."""
+    team_of = _team_of(match)
+    everyone = set(team_of)
+    out = {name: set() for name in EVENT_NAMES + AFTER_ROUND_NAMES}
+    rejected = _rejected_rounds(match)
+    for rd in _played_rounds(match):
+        n = rd.round_number
+        _first, tied = _first_killers(_enemy_kills(rd, team_of))
+        out["first_kill"] |= {(mp, n) for mp in tied}
+        if n in rejected:
+            out["clutch_won"] |= {(mp, n) for mp in everyone}
+        if n in PISTOL_ROUNDS and _round_winner(rd) is None:
+            for name in ("pistol_won", "pistol_lost"):
+                out[name] |= {(mp, n) for mp in everyone}
     return out
 
 
@@ -280,15 +341,22 @@ class WindowResult(tuple):
         return self
 
 
-def windows(event_set, rounds_by_mp, K: int, placebo: bool = False) -> WindowResult:
+def windows(event_set, rounds_by_mp, K: int, placebo: bool = False, unknown=()) -> WindowResult:
     """Outcome and comparison rows per player-match for events at (match_player, round).
 
     Forward window: rounds r+1..r+K that exist (crossing halftime). Placebo: rounds r-K..r-1. Event rounds
     are never outcome rounds. Comparison rounds: neither an event round nor in any event's forward window
-    (the same set for the placebo; a caller that uses placebo rows as outcomes removes them from it)."""
+    (the same set for the placebo; a caller that uses placebo rows as outcomes removes them from it).
+    `event_set` may hold rounds that have no row (a round the replay engine rejects still holds events); only
+    rounds with rows are outcomes or comparisons. `unknown` is {(match_player, round)} where it cannot be
+    known whether the event happened (unknown_events): that round and its forward window are left out of both
+    the outcome and the comparison rounds of that player."""
     events_by_mp: dict[int, set] = defaultdict(set)
     for mp, n in event_set:
         events_by_mp[mp].add(n)
+    unknown_by_mp: dict[int, set] = defaultdict(set)
+    for mp, n in unknown:
+        unknown_by_mp[mp].update(range(n, n + K + 1))
 
     window_rows: dict[int, list] = {}
     comparison_rows: dict[int, list] = {}
@@ -300,8 +368,9 @@ def windows(event_set, rounds_by_mp, K: int, placebo: bool = False) -> WindowRes
             outcome = {m for r in event_rounds for m in range(r - K, r)}
         else:
             outcome = forward
-        outcome = {n for n in outcome if n in rounds and n not in event_rounds}
-        comparison = {n for n in rounds if n not in event_rounds and n not in forward}
+        left_out = unknown_by_mp.get(mp, set())
+        outcome = {n for n in outcome if n in rounds and n not in event_rounds and n not in left_out}
+        comparison = {n for n in rounds if n not in event_rounds and n not in forward and n not in left_out}
         if not outcome:
             dropped["no_window"] += 1
             continue
@@ -352,23 +421,26 @@ def _round_winners(match: MatchData) -> dict:
     return out
 
 
+def _round_winner(rd: RoundData):
+    w = sr._winner_team(rd.outcome)
+    return 1 if w == Team.TEAM_1 else 2 if w == Team.TEAM_2 else None
+
+
 def after_round_events(player_rounds, match: MatchData) -> dict:
     """{name: {(match_player_id, round_number)}}: clutch won, team ace, pistol won, pistol lost.
 
-    Only player-rounds given (accepted rounds). Clutch: the player was their team's last alive against at
-    least one enemy and the team won. Team ace: one teammate killed all of the enemy team; every teammate
-    gets the event."""
+    Over every round where something was played (not surrendered), accepted by the replay engine or not;
+    `player_rounds` is unused. Clutch: the player was their team's last alive against at least one enemy and
+    the team won; only worked out in accepted rounds (a rejected round's alive counts are not verified; see
+    unknown_events). Team ace: one teammate killed all of the enemy team (whatever the round's result); every
+    teammate gets the event. Pistol: the round's winner, from its outcome."""
     team_of = _team_of(match)
-    present = {(r.match_player_id, r.round_number) for r in player_rounds}
-    present_rounds = {n for _, n in present}
-    winners = _round_winners(match)
+    rejected = _rejected_rounds(match)
     out = {name: set() for name in AFTER_ROUND_NAMES}
 
-    for rd in match.rounds:
+    for rd in _played_rounds(match):
         n = rd.round_number
-        if n not in present_rounds:
-            continue
-        winner = winners.get(n)
+        winner = _round_winner(rd)
         alive = {1: set(match.team1_mps), 2: set(match.team2_mps)}
         victims_of: dict[int, set] = defaultdict(set)
         clutchers: set = set()
@@ -382,26 +454,26 @@ def after_round_events(player_rounds, match: MatchData) -> dict:
             for t in (1, 2):
                 if len(alive[t]) == 1 and len(alive[3 - t]) >= 1:
                     clutchers.add(next(iter(alive[t])))
-        if winner is not None:
+        if winner is not None and n not in rejected:
             for mp in clutchers:
-                if team_of[mp] == winner and (mp, n) in present:
+                if team_of[mp] == winner:
                     out["clutch_won"].add((mp, n))
-            for killer, victims in victims_of.items():
-                enemy = set(match.team2_mps if team_of[killer] == 1 else match.team1_mps)
-                if enemy and victims >= enemy:
-                    for mp in (match.team1_mps if team_of[killer] == 1 else match.team2_mps):
-                        if (mp, n) in present:
-                            out["team_ace"].add((mp, n))
+        for killer, victims in victims_of.items():
+            enemy = set(match.team2_mps if team_of[killer] == 1 else match.team1_mps)
+            if enemy and victims >= enemy:
+                for mp in (match.team1_mps if team_of[killer] == 1 else match.team2_mps):
+                    out["team_ace"].add((mp, n))
         if n in PISTOL_ROUNDS and winner is not None:
             for mp, t in team_of.items():
-                if (mp, n) in present:
-                    out["pistol_won" if t == winner else "pistol_lost"].add((mp, n))
+                out["pistol_won" if t == winner else "pistol_lost"].add((mp, n))
     return out
 
 
 def entering_states(player_rounds, match: MatchData) -> dict:
     """{name: {(match_player_id, round_number): bool}}; True = outcome round (in that state entering it),
-    False = comparison round, absent = neither. K = 1 only; the state is known at the buy phase."""
+    False = comparison round, absent = neither. K = 1 only; the state is known at the buy phase. Only rounds
+    with a row (accepted by the replay engine) are observations, but the state is worked out from every round
+    (see the comments below); a state that cannot be known leaves the round out of both."""
     winners = _round_winners(match)
     by_mp = group_by_match_player(player_rounds)
     out = {name: {} for name in ENTERING_NAMES}
@@ -423,13 +495,40 @@ def entering_states(player_rounds, match: MatchData) -> dict:
                 return False
         return True
 
+    # The kills lead and the previous round's economy come from every round's stats (not only the rounds the
+    # replay engine accepts). Where they cannot be known the round is neither outcome nor comparison.
+    by_number = {rd.round_number: rd for rd in match.rounds}
+    last_round = max(by_number, default=0)
+
+    def lead_entering(mp: int) -> dict:
+        """{round: kills - deaths over the earlier rounds, or None when unknown}. A surrendered round adds
+        nothing; a round with no stats row for the player (or no such round) makes every later lead unknown."""
+        out_lead: dict[int, int | None] = {}
+        kd: int | None = 0
+        for n in range(1, last_round + 1):
+            out_lead[n] = kd
+            rd = by_number.get(n)
+            if rd is None:
+                kd = None
+            elif sr.is_surrender_round(rd.outcome):
+                pass
+            elif mp not in rd.stats:
+                kd = None
+            elif kd is not None:
+                kd += rd.stats[mp][0] - rd.stats[mp][1]
+        return out_lead
+
+    def previous_tier(mp: int, n: int):
+        """The player's econ tier in round n-1, or None when it cannot be known."""
+        rd = by_number.get(n - 1)
+        if rd is None or sr.is_surrender_round(rd.outcome) or mp not in rd.stats:
+            return None
+        return econ_tier_name(rd.stats[mp][3])
+
+    team_of = _team_of(match)
     for mp, rounds in by_mp.items():
-        team = rounds[next(iter(rounds))].team
-        kd = 0
-        diff_before: dict[int, int] = {}
-        for n in sorted(rounds):
-            diff_before[n] = kd
-            kd += rounds[n].kills - rounds[n].deaths
+        team = team_of[mp]
+        diff_before = lead_entering(mp)
 
         for n in sorted(rounds):
             row = rounds[n]
@@ -450,12 +549,17 @@ def entering_states(player_rounds, match: MatchData) -> dict:
                 out["comeback"][key] = was_behind and abs(mine - theirs) <= COMEBACK_WITHIN
 
             if row.econ_tier == "FULL_BUY":
-                before = rounds.get(n - 1)
-                out["full_buy_after_save"][key] = bool(before and before.econ_tier in ("SAVE", "ECO"))
+                if n == 1:
+                    out["full_buy_after_save"][key] = False  # nothing before the first round
+                else:
+                    tier = previous_tier(mp, n)
+                    if tier is not None:
+                        out["full_buy_after_save"][key] = tier in ("SAVE", "ECO")
 
-            lead = diff_before[n]
-            out["kills_ahead"][key] = lead >= KILL_LEAD if (lead >= KILL_LEAD or -2 <= lead <= 2) else None
-            out["kills_behind"][key] = lead <= -KILL_LEAD if (lead <= -KILL_LEAD or -2 <= lead <= 2) else None
+            lead = diff_before.get(n)
+            if lead is not None:
+                out["kills_ahead"][key] = lead >= KILL_LEAD if (lead >= KILL_LEAD or -2 <= lead <= 2) else None
+                out["kills_behind"][key] = lead <= -KILL_LEAD if (lead <= -KILL_LEAD or -2 <= lead <= 2) else None
     for name in out:
         out[name] = {k: v for k, v in out[name].items() if v is not None}
     return out

@@ -205,7 +205,7 @@ def test_first_kill_ties_by_id_and_environment():
     assert ev["first_kill"] == set()
 
 
-def test_events_only_for_accepted_rounds():
+def test_events_skip_surrendered_rounds():
     m = toy(2)
     m.rounds[0].kill_events = [kill(1, 1, 6, 10.0)]
     m.rounds[0].outcome = "Team A Surrendered Win"
@@ -275,6 +275,119 @@ def test_placebo_skips_event_rounds():
     rb = by_mp(toy(10))
     window, _ = mr.windows({(1, 5), (1, 4)}, rb, 2, placebo=True)
     assert rounds_of(window[1]) == [2, 3]
+
+
+# ---------------------------------------------------------------- rounds the replay engine rejects
+
+def revive_four_kills(killer=1):
+    """Four enemy kills by `killer`, then enemy 6 dies a second time (a revive): the engine rejects the round."""
+    return [kill(1, killer, 6, 10.0), kill(2, killer, 7, 20.0), kill(3, killer, 8, 30.0),
+            kill(4, killer, 9, 40.0), kill(5, 2, 6, 50.0)]
+
+
+def test_multikill_in_a_rejected_round_is_an_event_and_its_window_is_outcomes():
+    m = toy(10)
+    m.rounds[4].kill_events = revive_four_kills()
+    rows, excl = prs(m)
+    assert excl["ambiguous_lifecycle"] == 1
+    assert not any(r.round_number == 5 for r in rows)
+    ev = mr.events(rows, m)
+    assert (1, 5) in ev["multikill"] and (1, 5) in ev["multikill_3k"]
+    window, comp = mr.windows(ev["multikill"], mr.group_by_match_player(rows), 2)
+    assert rounds_of(window[1]) == [6, 7]
+    assert rounds_of(comp[1]) == [1, 2, 3, 4, 8, 9, 10]  # 6 and 7 are not comparisons
+
+
+def test_event_player_without_stats_in_the_event_round_still_has_the_event():
+    m = toy(10)
+    m.rounds[4].kill_events = [kill(1, 1, 6, 10.0), kill(2, 1, 7, 20.0), kill(3, 1, 8, 30.0)]
+    del m.rounds[4].stats[1]
+    rows, excl = prs(m)
+    assert excl["missing_stats"] == 1
+    ev = mr.events(rows, m)
+    assert (1, 5) in ev["multikill_3k"]
+    window, comp = mr.windows(ev["multikill"], mr.group_by_match_player(rows), 1)
+    assert rounds_of(window[1]) == [6]
+    assert 6 not in rounds_of(comp[1]) and 5 not in rounds_of(comp[1])
+
+
+def test_first_kill_tie_between_players_is_unknown_not_an_event():
+    m = toy(10)
+    m.rounds[2].kill_events = [kill(1, 1, 6, 10.0), kill(2, 2, 7, 10.0)]
+    rows, excl = prs(m)
+    assert excl["equal_time_ambiguity"] == 1
+    ev = mr.events(rows, m)
+    assert not any(n == 3 for _, n in ev["first_kill"])
+    unk = mr.unknown_events(m)
+    assert unk["first_kill"] == {(1, 3), (2, 3)}
+
+
+def test_first_kill_same_killer_tied_kills_is_known():
+    m = toy(10)
+    m.rounds[2].kill_events = [kill(1, 1, 6, 10.0), kill(2, 1, 7, 10.0)]
+    rows, _ = prs(m)
+    ev = mr.events(rows, m)
+    assert (1, 3) in ev["first_kill"]
+    assert (1, 3) in ev["multikill_quick"]  # a quick double needs only the player's own kill times
+    assert (1, 3) not in mr.unknown_events(m)["first_kill"]
+
+
+def test_quick_double_is_known_when_other_players_kills_tie():
+    m = toy(10)
+    m.rounds[2].kill_events = [kill(1, 1, 6, 10.0), kill(2, 2, 7, 10.0), kill(3, 1, 8, 11.5)]
+    rows, _ = prs(m)
+    ev = mr.events(rows, m)
+    assert (1, 3) in ev["multikill_quick"] and (2, 3) not in ev["multikill"]
+    assert (1, 3) not in mr.unknown_events(m)["multikill_quick"]
+    assert mr.unknown_events(m)["multikill_quick"] == set()
+
+
+def test_windows_leave_an_unknown_events_rounds_out_of_both_sets():
+    rb = by_mp(toy(10))
+    window, comp = mr.windows({(1, 1)}, rb, 2, unknown={(1, 3)})
+    assert rounds_of(window[1]) == [2]
+    assert rounds_of(comp[1]) == [6, 7, 8, 9, 10]  # rounds 3, 4, 5 could hold an event's window
+    pw, pc = mr.windows({(1, 8)}, rb, 2, placebo=True, unknown={(1, 6)})
+    assert 1 not in pw  # placebo rounds 6, 7 lie in the unknown event's window: none left
+
+
+def test_unknown_events_empty_for_clean_matches_and_surrendered_rounds():
+    m = toy(4)
+    m.rounds[1].kill_events = [kill(1, 1, 6, 10.0), kill(2, 2, 7, 10.0)]
+    m.rounds[1].outcome = "Team A Surrendered Win"
+    unk = mr.unknown_events(m)
+    assert all(not v for v in unk.values())
+    assert not any(n == 2 for found in mr.events(prs(m)[0], m).values() for _, n in found)
+
+
+def test_pistol_event_in_a_rejected_round_is_kept():
+    m = toy(6)
+    m.rounds[0].kill_events = revive_four_kills()
+    rows, excl = prs(m)
+    assert excl["ambiguous_lifecycle"] == 1
+    ev = mr.after_round_events(rows, m)
+    assert {(mp, 1) for mp in T1} <= ev["pistol_won"]
+    assert {(mp, 1) for mp in T2} <= ev["pistol_lost"]
+    window, comp = mr.windows(ev["pistol_won"], mr.group_by_match_player(rows), 1)
+    assert rounds_of(window[1]) == [2]
+    assert rounds_of(comp[1]) == [3, 4, 5, 6]
+
+
+def test_pistol_with_unknown_winner_is_unknown():
+    m = toy(6)
+    m.rounds[0].outcome = "Unknown"
+    unk = mr.unknown_events(m)
+    assert unk["pistol_won"] == unk["pistol_lost"] == {(mp, 1) for mp in T1 + T2}
+
+
+def test_clutch_in_a_rejected_round_is_unknown_for_everyone():
+    m = toy(6)
+    m.rounds[2].kill_events = revive_four_kills()
+    rows, _ = prs(m)
+    assert not any(n == 3 for _, n in mr.after_round_events(rows, m)["clutch_won"])
+    assert mr.unknown_events(m)["clutch_won"] == {(mp, 3) for mp in T1 + T2}
+    clean = toy(6)
+    assert mr.unknown_events(clean)["clutch_won"] == set()
 
 
 # ---------------------------------------------------------------- no future data (R2)

@@ -40,7 +40,7 @@ import momentum_stats as ms  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BASE_SEED = 20261126
-CODE_VERSION = 3  # 2: D9 sensitivity rows in the stored window results; 3: D10 per-friend floor, no stranger-only levels
+CODE_VERSION = 4  # 2: D9 sensitivity rows in the stored window results; 3: D10 per-friend floor, no stranger-only levels; 4: events, kills lead and previous economy from rounds the replay engine rejects, unknown events leave their windows out
 DEFAULT_DRAWS = 1000
 
 PRIMARY_EVENTS = ("multikill", "first_kill")
@@ -241,10 +241,14 @@ class Context:
         self.events: dict = {n: set() for n in mr.EVENT_NAMES + mr.AFTER_ROUND_NAMES}
         self.entering: dict = {n: {} for n in mr.ENTERING_NAMES}
         self.entering_placebo: dict = {"full_buy_after_save": {}}
+        # player-rounds where it cannot be known whether the event happened (their windows are left out)
+        self.unknown: dict = {n: set() for n in mr.EVENT_NAMES + mr.AFTER_ROUND_NAMES}
         for m in matches:
             rows, excl = mr.build_player_rounds(m)
             self.rows += rows
             self.exclusions.update(excl)
+            for name, found in mr.unknown_events(m).items():
+                self.unknown[name] |= found
             for name, found in mr.events(rows, m).items():
                 self.events[name] |= found
             for name, found in mr.after_round_events(rows, m).items():
@@ -352,7 +356,7 @@ def _dropped(window: dict, comparison: dict) -> dict:
 def _compute_window(ctx: Context, unit) -> dict:
     _kind, name, k = unit
     events = ctx.events[name]
-    found = mr.windows(events, ctx.by_mp, k)
+    found = mr.windows(events, ctx.by_mp, k, unknown=ctx.unknown[name])
     window, comparison = found
     res = {"kind": "window", "name": name, "K": k, "pooled": {}, "placebo": {}, "placebo_label": None,
            "friends": {}, "dropped": dict(found.dropped), "sensitivity": {}}
@@ -362,7 +366,7 @@ def _compute_window(ctx: Context, unit) -> dict:
             res["pooled"][m] = {"na": reason}
             continue
         res["pooled"][m] = _effect(ctx, window, comparison, m, f"{name}|{k}|{m}|friend", events)
-    placebo_w, placebo_c = mr.windows(events, ctx.by_mp, k, placebo=True)
+    placebo_w, placebo_c = mr.windows(events, ctx.by_mp, k, placebo=True, unknown=ctx.unknown[name])
     placebo_w, placebo_c = ms.drop_overlap(placebo_w, placebo_c)
     for m in PRIMARY_MEASURES:
         res["placebo"][m] = _effect(ctx, placebo_w, placebo_c, m, f"{name}|{k}|{m}|placebo", events)

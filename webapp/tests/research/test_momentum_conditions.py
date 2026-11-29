@@ -189,6 +189,61 @@ def test_full_buy_after_save_and_eco():
     assert st[(1, 2)] is True and st[(1, 4)] is True
 
 
+def revive_round(r):
+    """Make round r one the replay engine rejects (enemy 6 dies twice)."""
+    r.kill_events = [kill(1, 2, 6, 10.0), kill(2, 3, 6, 20.0)]
+    return r
+
+
+def test_full_buy_after_save_across_a_rejected_round():
+    m = tiered([FORCE, FORCE, ECO, FULL, FULL])
+    revive_round(m.rounds[2])
+    assert not any(r.round_number == 3 for r in prs(m))
+    st = entering(m)["full_buy_after_save"]
+    assert st[(1, 4)] is True  # the save in the rejected round 3 is known from its stats
+    assert st[(1, 5)] is False
+
+
+def test_full_buy_after_save_unknown_when_previous_stats_missing():
+    m = tiered([FORCE, FORCE, ECO, FULL, FULL])
+    del m.rounds[2].stats[1]
+    st = entering(m)["full_buy_after_save"]
+    assert (1, 4) not in st  # previous economy unknown: neither outcome nor comparison
+    assert st[(1, 5)] is False
+    assert st[(2, 4)] is True  # other players are unaffected
+
+
+def test_full_buy_after_save_unknown_when_previous_round_is_absent():
+    m = tiered([FORCE, FORCE, ECO, FULL, FULL])
+    del m.rounds[2]
+    assert (1, 4) not in entering(m)["full_buy_after_save"]
+
+
+def test_kills_lead_carried_through_a_rejected_round():
+    m = kd_match([(1, 0), (1, 0), (1, 0), (0, 0), (0, 0)])
+    revive_round(m.rounds[2])
+    st = entering(m)
+    assert st["kills_ahead"][(1, 4)] is True  # +3 over rounds 1-3, round 3 included
+    assert st["kills_ahead"][(1, 5)] is True
+
+
+def test_kills_lead_unknown_after_a_missing_stats_row():
+    m = kd_match([(1, 0), (1, 0), (1, 0), (0, 0), (0, 0)])
+    del m.rounds[2].stats[1]
+    st = entering(m)
+    assert (1, 4) not in st["kills_ahead"] and (1, 4) not in st["kills_behind"]
+    assert (1, 5) not in st["kills_ahead"]
+    assert (1, 2) in st["kills_ahead"]  # before the gap the lead is known
+
+
+def test_pistol_event_survives_a_rejected_pistol_round():
+    m = toy("AAAAAA")
+    revive_round(m.rounds[0])
+    assert not any(r.round_number == 1 for r in prs(m))
+    ev = after(m)
+    assert {(mp, 1) for mp in T1} <= ev["pistol_won"]
+
+
 # ---------------------------------------------------------------- placebo
 
 def test_placebo_for_full_buy_after_save():
