@@ -277,6 +277,34 @@ def test_placebo_skips_event_rounds():
     assert rounds_of(window[1]) == [2, 3]
 
 
+def test_clean_placebo_leaves_out_rounds_in_any_events_forward_window():
+    """F4 / D12: events at 3 and 6, K=2. The declared placebo is [1, 2, 4, 5]; 4 and 5 are the round-3 event's
+    outcome rounds, so the clean placebo keeps only [1, 2]. The comparison set is the same."""
+    rb = by_mp(toy(10))
+    events = {(1, 3), (1, 6)}
+    declared, comp = mr.windows(events, rb, 2, placebo=True)
+    clean, clean_comp = mr.windows(events, rb, 2, placebo=True, clean=True)
+    assert rounds_of(declared[1]) == [1, 2, 4, 5]
+    assert rounds_of(clean[1]) == [1, 2]
+    assert rounds_of(clean_comp[1]) == rounds_of(comp[1]) == [1, 2, 9, 10]
+
+
+def test_clean_flag_changes_nothing_without_placebo_and_by_default():
+    rb = by_mp(toy(10))
+    events = {(1, 3), (1, 6)}
+    plain = mr.windows(events, rb, 2)
+    same = mr.windows(events, rb, 2, clean=True)
+    assert rounds_of(plain[0][1]) == rounds_of(same[0][1]) == [4, 5, 7, 8]
+    assert rounds_of(plain[1][1]) == rounds_of(same[1][1])
+
+
+def test_clean_placebo_drops_a_player_match_with_no_clean_round_left():
+    rb = by_mp(toy(10))
+    # the unknown event at round 1 leaves rounds 1-3 out of both sets: nothing is left of the clean placebo [1, 2]
+    res = mr.windows({(1, 3), (1, 6)}, rb, 2, placebo=True, clean=True, unknown={(1, 1)})
+    assert 1 not in res[0] and res.dropped["no_window"] == 1
+
+
 # ---------------------------------------------------------------- rounds the replay engine rejects
 
 def revive_four_kills(killer=1):

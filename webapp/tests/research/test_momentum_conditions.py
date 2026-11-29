@@ -255,6 +255,17 @@ def test_placebo_for_full_buy_after_save():
     assert set(pl) == {"full_buy_after_save"}
 
 
+def test_clean_placebo_for_full_buy_after_save_leaves_out_outcome_rounds():
+    """D12: a placebo round that is itself an outcome round (a forward window = the outcome rounds here) is left
+    out. The round before an outcome round is a save or eco, never a full buy, so on real data the two agree."""
+    m = tiered([FORCE] * 6 + [ECO, FULL, FULL])
+    declared = mr.entering_placebo(prs(m), m)["full_buy_after_save"]
+    clean = mr.entering_placebo(prs(m), m, clean=True)["full_buy_after_save"]
+    assert clean == declared
+    outcomes = {k for k, v in mr.entering_states(prs(m), m)["full_buy_after_save"].items() if v}
+    assert not (set(k for k, v in clean.items() if v) & outcomes)
+
+
 def test_no_placebo_labels():
     for name in ("win_streak", "loss_streak", "comeback", "previous_round_won", "kills_ahead",
                  "kills_behind", "first_half"):

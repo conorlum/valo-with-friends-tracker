@@ -11,7 +11,10 @@ Choices fixed here:
   their own mean, tau^2 = max(0, var(estimates) - mean(variances)), shrunk_i = pooled + tau^2/(tau^2+v_i) *
   (est_i - pooled). The pooled value is passed in; it is not recomputed.
 - The p-value is 2 x the share of bootstrap draws at or beyond 0 on the other side of the point estimate,
-  capped at 1. All draws on one side gives p = 0, reported as "< 1/draws".
+  capped at 1. All draws on one side gives p = 0, reported as "< 2/draws" (the smallest non-zero value p can
+  take). Draws that are NaN are dropped and counted (`n_dropped`).
+- D10 / D11 row floor: a printed CI, p, Holm or BH value needs at least MIN_MATCHES matches that hold observations
+  behind the figure; `floored` is the below-floor result (raw figure kept, everything else NaN).
 - Only the friend coefficient is ever returned (R7): the other players' coefficient is fitted but not exposed.
 - A row's friend / non-friend split is `row.is_friend`; per-friend splits key on `row.player_id`.
 - A match key is `row.match_id`; a player-match is one `match_player_id` (unique across matches).
@@ -30,8 +33,10 @@ FOLDS = 5
 NA_DEFINED = "n/a: defined by the event"
 CONTROL_NAMES = ("loadout", "team_loadout", "enemy_loadout", "attack", "half2", "half3", "round", "score_diff")
 _RCOND = 1e-10
-PER_FRIEND_MIN_MATCHES = 20  # D10: matches holding a friend's outcome rounds before they get a CI and a shrunk value
-N_COUNTS = 6  # [events, window rounds, comparison rounds, duels, player-matches, window observations]
+MIN_MATCHES = 20  # D10 / D11: matches holding observations behind a figure before it gets a CI, p, Holm or BH value
+PER_FRIEND_MIN_MATCHES = MIN_MATCHES  # D10: the same floor for a friend's own row
+# [events, window rounds, comparison rounds, duels, player-matches, window observations, window rounds with one]
+N_COUNTS = 7
 
 
 # ------------------------------------------------------------------------------------------------ expectation
@@ -311,7 +316,9 @@ def match_stats(window_rows: dict, comparison_rows: dict, measure: Measure, spli
             cnt[2] += len(crows)
             cnt[3] += sum(len(r.duels) for r in wrows)
             cnt[4] += 1
-            cnt[5] += sum(len(measure.values(r)) for r in wrows)
+            n_vals = [len(measure.values(r)) for r in wrows]
+            cnt[5] += sum(n_vals)
+            cnt[6] += sum(1 for v in n_vals if v)
         n = len(ys)
         if n < 2:
             continue
@@ -333,7 +340,7 @@ def match_stats(window_rows: dict, comparison_rows: dict, measure: Measure, spli
 
 
 def _counts(stats: MatchStats, ids):
-    tot = {g: [0, 0, 0, 0, 0] for g in stats.groups}
+    tot = {g: [0, 0, 0, 0, 0, 0] for g in stats.groups}
     matches = {g: set() for g in stats.groups}
     for m in ids:
         for g, c in stats[m][2].items():
@@ -342,19 +349,22 @@ def _counts(stats: MatchStats, ids):
             for j in range(4):
                 tot[g][j] += c[j]
             tot[g][4] += c[5]
-            if c[1] > 0:
+            tot[g][5] += c[6]
+            if c[5] > 0:  # a match counts only when it holds an observation (measure a: a window duel)
                 matches[g].add(m)
     return tot, matches
 
 
 def within_effect(stats: MatchStats, match_ids=None) -> dict:
     """Solve the summed matrices (match_ids may repeat: a match drawn twice adds twice). Returns
-    {"friend" | friend id: {coef, n_events, n_window, n_comparison, n_duels, n_matches}}; coef is in the
-    measure's reporting units. The other players' coefficient is not returned (R7)."""
+    {"friend" | friend id: {coef, n_events, n_window, n_comparison, n_duels, n_matches, n_obs_rounds}}; coef is
+    in the measure's reporting units. n_window counts every window round; n_obs_rounds and n_matches count only
+    the window rounds and matches that hold an observation of the measure (measure a: a duel), the matches
+    "behind the figure" for the D11 floor. The other players' coefficient is not returned (R7)."""
     ids = list(stats) if match_ids is None else list(match_ids)
     if not stats or not ids:
         return {g: {"coef": float("nan"), "n_events": 0, "n_window": 0, "n_comparison": 0, "n_duels": 0,
-                    "n_matches": 0} for g in stats.groups}
+                    "n_matches": 0, "n_obs_rounds": 0} for g in stats.groups}
     p = next(iter(stats.values()))[1].shape[0]
     XtX = np.zeros((p, p))
     Xty = np.zeros(p)
@@ -365,12 +375,12 @@ def within_effect(stats: MatchStats, match_ids=None) -> dict:
     tot, matches = _counts(stats, ids)
     out = {}
     for g, col in zip(stats.groups, stats.group_cols):
-        n_ev, n_w, n_c, n_d, n_obs = tot[g]
+        n_ev, n_w, n_c, n_d, n_obs, n_obs_rounds = tot[g]
         out[g] = {
             # no window observation (e.g. measure a with no duel in the window) is no data, not a zero
             "coef": float(beta[col] * stats.scale) if n_w > 0 and n_obs > 0 else float("nan"),
             "n_events": n_ev, "n_window": n_w, "n_comparison": n_c, "n_duels": n_d,
-            "n_matches": len(matches[g]),
+            "n_matches": len(matches[g]), "n_obs_rounds": n_obs_rounds,
         }
     return out
 
@@ -409,13 +419,16 @@ def bootstrap(stats: MatchStats, draws: int, seed: int) -> np.ndarray:
 # ------------------------------------------------------------------------------------------------ summaries
 
 def summarise(point: float, draws) -> dict:
-    """{est, lo, hi, p, var, p_label, n_draws} from the point estimate and its bootstrap draws (NaN draws are
-    dropped). p = 2 x the share of draws at or past 0 on the other side of the point, capped at 1."""
+    """{est, lo, hi, p, var, p_label, n_draws, n_dropped} from the point estimate and its bootstrap draws (NaN
+    draws are dropped and counted in n_dropped). p = 2 x the share of draws at or past 0 on the other side of the
+    point, capped at 1; with none past 0 it is 0, labelled "< 2/n_draws"."""
     d = np.asarray(draws, dtype=float)
+    dropped = int(d.size - np.isfinite(d).sum())
     d = d[np.isfinite(d)]
     if d.size == 0:
         nan = float("nan")
-        return {"est": float(point), "lo": nan, "hi": nan, "p": nan, "var": nan, "p_label": "n/a", "n_draws": 0}
+        return {"est": float(point), "lo": nan, "hi": nan, "p": nan, "var": nan, "p_label": "n/a", "n_draws": 0,
+                "n_dropped": dropped}
     lo, hi = np.percentile(d, [2.5, 97.5])
     if point > 0:
         other = float(np.mean(d <= 0))
@@ -424,10 +437,17 @@ def summarise(point: float, draws) -> dict:
     else:
         other = 1.0
     p = min(1.0, 2.0 * other)
-    label = f"< {1.0 / d.size:g}" if p == 0 else f"{p:.3g}"
+    label = f"< {2.0 / d.size:g}" if p == 0 else f"{p:.3g}"
     return {"est": float(point), "lo": float(lo), "hi": float(hi), "p": p,
             "var": float(np.var(d, ddof=1)) if d.size > 1 else float("nan"), "p_label": label,
-            "n_draws": int(d.size)}
+            "n_draws": int(d.size), "n_dropped": dropped}
+
+
+def floored(point: float) -> dict:
+    """The result of a figure below the D11 row floor: the raw figure, and no CI, p or variance."""
+    nan = float("nan")
+    return {"est": float(point), "lo": nan, "hi": nan, "p": nan, "var": nan, "p_label": "n/a", "n_draws": 0,
+            "n_dropped": 0, "below_floor": True}
 
 
 def per_friend(estimates, variances, pooled: float) -> list:
@@ -466,8 +486,9 @@ def per_friend_effects(stats: MatchStats, pooled: float, draws: int, seed: int) 
         est = point[g]["coef"]
         s = summarise(est, d[:, j]) if np.isfinite(est) and counts["n_matches"] >= PER_FRIEND_MIN_MATCHES else None
         if s is None or not np.isfinite(s["var"]):
-            s = {"est": est, "lo": nan, "hi": nan, "p": nan, "var": nan, "p_label": "n/a",
-                 "n_draws": 0}
+            s = floored(est)
+            if not (np.isfinite(est) and counts["n_matches"] < MIN_MATCHES):
+                del s["below_floor"]  # n/a for another reason (no observation, or too few finite draws)
         rows[g] = {**s, **counts, "shrunk": nan}
     ids = [g for g in rows if np.isfinite(rows[g]["var"])]
     shrunk = per_friend([rows[g]["est"] for g in ids], [rows[g]["var"] for g in ids], pooled)
@@ -640,9 +661,17 @@ def match_level_bootstrap(match_rows, level_of, reference, draws: int, seed: int
 
 
 def match_level_counts(match_rows, level_of, reference) -> dict:
-    """{level: {n_matches, n_players}}: friend player-matches at each non-reference level, and the players."""
+    """{level: {n_matches, n_players, ref_matches, n_both}} over the friends' rows with a finite outcome: the
+    matches and players at each non-reference level, the matches at the reference level, and how many friends
+    hold both (a level no friend shares with the reference has no within-player contrast: n_both is 0)."""
+    friend_rows = [(r, _level_of(level_of, r[1], r[0])) for r in match_rows if r[2] and np.isfinite(r[3])]
+    at_ref = [r for r, lv in friend_rows if lv == reference]
+    ref_players = {r[1] for r in at_ref}
+    ref_matches = len({r[0] for r in at_ref})
     out = {}
     for lv in match_level_levels(match_rows, level_of, reference):
-        rows = [r for r in match_rows if r[2] and _level_of(level_of, r[1], r[0]) == lv]
-        out[lv] = {"n_matches": len({r[0] for r in rows}), "n_players": len({r[1] for r in rows})}
+        rows = [r for r, got in friend_rows if got == lv]
+        players = {r[1] for r in rows}
+        out[lv] = {"n_matches": len({r[0] for r in rows}), "n_players": len(players),
+                   "ref_matches": ref_matches, "n_both": len(players & ref_players)}
     return out

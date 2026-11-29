@@ -55,6 +55,22 @@ migration, route or background job.
   and counts are shown, CI and shrunk are "n/a", and the friend is left out of tau^2. A figure with no window
   observation behind it (measure a with no duel in the window) is "n/a", not 0. Match-level levels no friend holds
   are neither stored nor printed, and are not in the BH family.
+- **D11 Row floor** (owner ruling, from the first branch review). Every printed CI, p, Holm and BH value needs at
+  least 20 matches behind the figure (the same floor as D10). Below it the raw figure and the counts are shown, CI
+  and p are n/a, and the row is not in the BH family. It applies to match-level levels (the matches at the level,
+  and the reference level must have 20 too), pooled window and entering rows, placebos (declared and clean),
+  sensitivity rows and secondary measures. "Matches behind the figure" are the matches that contribute
+  observations to that measure (for measure a, matches with a window duel; the report's "window rounds" and
+  "matches" columns count the same way). A match-level level is also n/a (no estimate, not in the BH family) unless
+  at least one friend has both that level and the reference level; the squad reference is fixed to "other". A Holm
+  member below the floor stays n/a and the Holm family size is stated as the number of members that have a p.
+  Bootstrap draws that came out NaN are dropped and counted: a row resting on fewer draws says so beside its CI.
+- **D12 Clean placebo** (owner ruling "both", added after the first report was read; the declared placebo is
+  unchanged). Beside the declared placebo (R3) every condition that has a window placebo also gets a clean placebo:
+  the same model on the placebo rounds that lie in no event's forward window (a round just after an earlier event
+  is not a "before" round). Same effect, CI and n format, uncorrected (in no family), own seed keys. Full buy after
+  a save has one too, with its forward windows read as its outcome rounds; the round before an outcome round is a
+  save or eco, never a full buy, so there the two placebos agree by construction.
 
 ## Rules
 
@@ -68,13 +84,22 @@ migration, route or background job.
   reported next to every effect, with its CI. Full buy after a save uses the round before it. Conditions defined
   by the rounds before them (previous round won, streaks, comeback, ahead/behind in kills, first-half result)
   would have a placebo non-zero by construction, and match-level conditions have no before-period: both are
-  marked "no placebo" in the report, with the reason.
-- **R4 Intervals.** Cluster bootstrap by match; every figure carries n (events, outcome rounds, duels, matches).
+  marked "no placebo" in the report, with the reason. The declared placebo keeps rounds that follow an earlier
+  event; the clean placebo (D12) leaves them out. The placebo of full buy after a save is the save or eco round
+  itself compared with full-buy rounds, so it mostly measures the economy gap and is not like for like: the report
+  says so beside it.
+- **R4 Intervals.** Cluster bootstrap by match; every figure carries n (events, outcome rounds, duels, matches),
+  placebos included (their own window rounds and matches), and a match-level row shows its reference level's
+  matches too. For measure a the rounds and matches shown are those with a duel.
 - **R5 Units.** Effects are reported as percentage points of duel win rate (D1a) and SD units (D1b).
 - **R6 Shrinkage.** Per-friend estimates are shrunk toward the pooled friends' effect (empirical Bayes on the
   effect and its bootstrap variance).
 - **R7 Privacy.** Committed code, tests and this spec contain no player names, Riot IDs or match ids; the report
-  is written only to a path outside the repo given on the command line; strangers appear in no output.
+  is written only to a path outside the repo given on the command line; strangers appear in no output. "Outside the
+  repo" means outside every checkout: the script refuses (exit 2) any output, cache, partial-file or parts-folder path
+  that has a `.git` file or folder in the path or any ancestor directory (this worktree, the main checkout, sibling
+  worktrees). The export's parts folder only resumes an interrupted run: each part records the friend ids it was cut
+  with and is refetched when they differ, and the folder is deleted after a successful join.
 - **R8 Simulation.** A simulated data set with a planted effect recovers it (within its CI); one with none gives
   a CI covering 0; a planted good-day effect (whole-match lift) gives about 0 under R1 and a non-zero naive
   career comparison.
@@ -96,7 +121,8 @@ migration, route or background job.
 - **Windows (D2, R1).** For an event at r and K in {1, 2, 3}: outcome rounds r+1..r+K that exist in the match
   (crossing halftime). Comparison rounds of that player-match: every round that is neither an event round nor in
   any event's K-window. Placebo (R3): rounds r-K..r-1 that are not event rounds, compared with the same
-  comparison set. Player-matches with no comparison round or no window round drop out and are counted.
+  comparison set. Clean placebo (D12): the same, minus the rounds that lie in any event's forward window.
+  Player-matches with no comparison round or no window round drop out and are counted.
 - **Rounds the replay engine rejects.** Replay acceptance decides only which rounds give outcome or comparison
   observations (rows). Events, the kills lead and the previous round's economy tier are worked out from every
   non-surrendered round's stats and kill events (D3 defines a multikill by the round's enemy kills), so an event in a
@@ -126,14 +152,17 @@ migration, route or background job.
   within the player-match (Frisch-Waugh); effect = OLS coefficient on x times 100 (percentage points).
 - **Measure (b).** Per player-round: duel residual sum (0 without duels), impact, -death_impact, each z-scored
   over all player-rounds in the data set, averaged. Same within-player-match model at round level; effect in SD
-  units.
+  units. Stored Impact also reads the next round's economy (and in rounds 2 and 14 the next round's deaths and
+  kills), so measure b is not a property of its round alone; measure a, kills per round and first blood are
+  unaffected. The report says so by measure b and its placebo; there is no sensitivity row for it.
 - **Secondary measures (D1).** Kills per round and first-blood rate (the player made the round's first kill),
   same round-level model, in their own units (kills, percentage points), on the same window and comparison sets.
   Built-in bias: event rounds are never outcome or comparison rounds, so first-blood rate is not reported for the
   first_kill event (0 by construction, marked "n/a: defined by the event"), and kills per round after a multikill
   is biased downward (outcome rounds cannot hold a 3k). The same exclusion applies to the primary measures:
   dropping event rounds from both sets keeps the comparison unbiased when there is no effect, but shrinks any
-  true effect toward 0 (it never inflates one).
+  true effect toward 0 (this exclusion alone never inflates an effect; the declared controls are a separate
+  matter and lean about +0.5 point upward under no effect, see D9).
 - **Fast fits (R4).** For within-match designs the fixed effect is per player-match, nested in a match, so:
   demean once per (condition, K, measure); per match, precompute X'X and X'y (X = window indicators split friend
   / non-friend, or one indicator per friend, plus controls). One bootstrap draw = the sum of the resampled
@@ -149,12 +178,16 @@ migration, route or background job.
   - mean(variances)), shrunk = pooled + tau^2/(tau^2 + v_i) * (est_i - pooled).
 - **Intervals (R4).** Cluster bootstrap by match, `--draws` (default 1000, tests use 50). The bootstrap returns
   the draw array; the 95% CI (percentiles), the p-value (2 x the share of draws on the other side of 0, capped
-  at 1) and the variance (for R6) all come from it. Each condition's seed = a fixed base seed + a stable hash of
+  at 1) and the variance (for R6) all come from it. With no draw on the other side p is 0, labelled "< 2/draws"
+  (p is 2 x the share, so 2/draws is the smallest non-zero value), and the same 2/draws is what Holm and BH are
+  fed for it. NaN draws are dropped and counted. Each condition's seed = a fixed base seed + a stable hash of
   its key (crc32 of "condition|K|measure|friend"), never a shared RNG stream. Holm over the primary family
   {multikill, first_kill} x {a, b} at K = 2. Benjamini-Hochberg over the exploratory family, fixed here: every
   exploratory condition x {a, b}, at K = 2 for after-round events and K = 1 for entering-state conditions, each
-  match-level level against its reference level counting once (D8). multikill_3k / multikill_quick, K = 1 and 3,
-  secondary measures and placebos are reported without correction and labelled so.
+  match-level level against its reference level counting once (D8), and only rows that have a p (D11). The
+  biased kills_ahead and kills_behind rows are members as declared, and their near-zero p-values lower the other
+  rows' q; the report says so. multikill_3k / multikill_quick, K = 1 and 3, secondary measures and placebos
+  (declared and clean) are reported without correction and labelled so.
 - **Exploratory (D7), three kinds.**
   - *After-round events* (window design, as above; all rare): clutch won (the player was their team's last alive
     against >= 1 enemy and the team won); team ace (one teammate, the player included, killed all five enemies);

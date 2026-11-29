@@ -341,12 +341,14 @@ class WindowResult(tuple):
         return self
 
 
-def windows(event_set, rounds_by_mp, K: int, placebo: bool = False, unknown=()) -> WindowResult:
+def windows(event_set, rounds_by_mp, K: int, placebo: bool = False, unknown=(), clean: bool = False) -> WindowResult:
     """Outcome and comparison rows per player-match for events at (match_player, round).
 
     Forward window: rounds r+1..r+K that exist (crossing halftime). Placebo: rounds r-K..r-1. Event rounds
     are never outcome rounds. Comparison rounds: neither an event round nor in any event's forward window
     (the same set for the placebo; a caller that uses placebo rows as outcomes removes them from it).
+    `clean` (D12, placebo only): also leave out of the placebo outcome every round that lies in ANY event's
+    forward window (a round just after an earlier event is not a "before" round); the comparison set is the same.
     `event_set` may hold rounds that have no row (a round the replay engine rejects still holds events); only
     rounds with rows are outcomes or comparisons. `unknown` is {(match_player, round)} where it cannot be
     known whether the event happened (unknown_events): that round and its forward window are left out of both
@@ -366,6 +368,8 @@ def windows(event_set, rounds_by_mp, K: int, placebo: bool = False, unknown=()) 
         forward = {m for r in event_rounds for m in range(r + 1, r + K + 1)}
         if placebo:
             outcome = {m for r in event_rounds for m in range(r - K, r)}
+            if clean:
+                outcome -= forward
         else:
             outcome = forward
         left_out = unknown_by_mp.get(mp, set())
@@ -565,16 +569,18 @@ def entering_states(player_rounds, match: MatchData) -> dict:
     return out
 
 
-def entering_placebo(player_rounds, match: MatchData) -> dict:
+def entering_placebo(player_rounds, match: MatchData, clean: bool = False) -> dict:
     """Placebo for full buy after a save only: the round before each outcome round is the placebo outcome,
     against the same FULL_BUY-only comparison set. {name: {(mp, round): bool}}; the others have none
-    (see NO_PLACEBO)."""
+    (see NO_PLACEBO). `clean` (D12): a placebo round that is itself an outcome round (this condition's forward
+    window is its outcome round) is left out; the round before an outcome round is a save or eco and so never
+    one, so the two placebos agree here by construction."""
     real = entering_states(player_rounds, match)["full_buy_after_save"]
     rows = {(r.match_player_id, r.round_number) for r in player_rounds}
     out = {}
     for (mp, n), is_outcome in real.items():
         if is_outcome:
-            if (mp, n - 1) in rows:
+            if (mp, n - 1) in rows and not (clean and real.get((mp, n - 1))):
                 out[(mp, n - 1)] = True
         else:
             out[(mp, n)] = False

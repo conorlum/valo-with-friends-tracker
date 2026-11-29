@@ -4,15 +4,18 @@
     momentum_research.py report --cache <cache.json.gz> --out <report.md> [--draws N]
 
 `export` reads the match data from the database into a cache in batches of `BATCH_SIZE` matches (`DatabaseSource`; each batch is
-a part file in `<out>.parts`, joined into `<out>` by streaming; SELECTs only). `report` loads the cache, runs the pre-declared analysis (momentum_rows,
+a part file in `<out>.parts`, joined into `<out>` by streaming; SELECTs only). The parts only resume an interrupted
+run: a part is reused only when its match ids and the friend ids it was cut with are unchanged, and the parts folder
+is deleted after a successful join. `report` loads the cache, runs the pre-declared analysis (momentum_rows,
 momentum_stats; spec docs/superpowers/specs/2026-11-26-momentum-research-design.md) and writes one markdown file.
 
 The cache is gzipped JSON `{"matches": [MatchData.to_dict(), ...], "friend_names": {player id: name}}`
 (`write_cache` / `load_cache`).
 
-Privacy (R7): `--cache`, `--out` and `--partial` paths inside this checkout are refused (exit 2). The report names
-friends only, by the cache's friend names; strangers are used to fit but appear in no line, and no match id is
-printed.
+Privacy (R7): the `--cache` and `--out` paths, the partial file beside `--out` and the export's parts folder are
+refused (exit 2) when they lie inside ANY checkout of this repository (this one, the main checkout, a sibling
+worktree: any path with a `.git` file or folder in an ancestor directory). The report names friends only, by the
+cache's friend names; strangers are used to fit but appear in no line, and no match id is printed.
 
 Work is split in units, one per (condition, K) (one per condition for the match-level ones); each unit's result is
 saved to `<out>.partial.json` as soon as it is done, and a re-run skips units already there (the partial file is
@@ -28,6 +31,7 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -40,7 +44,7 @@ import momentum_stats as ms  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BASE_SEED = 20261126
-CODE_VERSION = 4  # 2: D9 sensitivity rows in the stored window results; 3: D10 per-friend floor, no stranger-only levels; 4: events, kills lead and previous economy from rounds the replay engine rejects, unknown events leave their windows out
+CODE_VERSION = 5  # 2: D9 sensitivity rows in the stored window results; 3: D10 per-friend floor, no stranger-only levels; 4: events, kills lead and previous economy from rounds the replay engine rejects, unknown events leave their windows out; 5: D11 row floor, D12 clean placebo, observation-based counts, 2/draws bound, squad reference "other"
 DEFAULT_DRAWS = 1000
 
 PRIMARY_EVENTS = ("multikill", "first_kill")
@@ -51,7 +55,7 @@ ENTERING_K = 1
 PRIMARY_MEASURES = ("a", "b")
 SECONDARY_MEASURES = ("kills", "first_blood")
 HOLM_K = 2
-FIXED_REFERENCE = {"session": 1, "time_of_day": "18-24", "first_half": "drew"}
+FIXED_REFERENCE = {"session": 1, "time_of_day": "18-24", "first_half": "drew", "squad": "other"}
 SECOND_HALF_FROM = 13
 
 MEASURE_LABEL = {"a": "a: duel win rate vs state", "b": "b: combined score",
@@ -62,10 +66,16 @@ MEASURE_UNIT = {"a": "pp", "b": "SD", "kills": "kills", "first_blood": "pp"}
 # ------------------------------------------------------------------------------------------------ paths
 
 def inside_repo(path) -> bool:
-    """True if `path` is this checkout or under it (case-insensitive on Windows)."""
-    p = os.path.normcase(os.path.realpath(str(path)))
+    """True if `path` lies in ANY checkout of this repository (R7): this one, the main checkout, a sibling
+    worktree. The rule: the path, or any directory above it, holds a `.git` file or folder. This checkout is
+    refused even if its `.git` has gone."""
+    real = os.path.realpath(str(path))
+    p = os.path.normcase(real)
     root = os.path.normcase(os.path.realpath(str(REPO_ROOT)))
-    return p == root or p.startswith(root + os.sep)
+    if p == root or p.startswith(root + os.sep):
+        return True
+    here = Path(real)
+    return any((d / ".git").exists() for d in (here, *here.parents))
 
 
 # ------------------------------------------------------------------------------------------------ cache
@@ -188,10 +198,11 @@ def _read_part(path: Path):
         return None
 
 
-def _write_part(path: Path, ids, matches) -> None:
-    """Atomic: a part that exists is always whole."""
+def _write_part(path: Path, ids, matches, friend_ids) -> None:
+    """Atomic: a part that exists is always whole. It records the friend ids it was cut with: `is_friend` is
+    frozen in it, so a resumed run must not mix two friend lists."""
     tmp = path.with_name(path.name + ".tmp")
-    payload = {"ids": list(ids), "matches": [m.to_dict() for m in matches]}
+    payload = {"ids": list(ids), "friends": sorted(friend_ids), "matches": [m.to_dict() for m in matches]}
     with open(tmp, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz:
         gz.write(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
     os.replace(tmp, path)
@@ -241,6 +252,7 @@ class Context:
         self.events: dict = {n: set() for n in mr.EVENT_NAMES + mr.AFTER_ROUND_NAMES}
         self.entering: dict = {n: {} for n in mr.ENTERING_NAMES}
         self.entering_placebo: dict = {"full_buy_after_save": {}}
+        self.entering_placebo_clean: dict = {"full_buy_after_save": {}}
         # player-rounds where it cannot be known whether the event happened (their windows are left out)
         self.unknown: dict = {n: set() for n in mr.EVENT_NAMES + mr.AFTER_ROUND_NAMES}
         for m in matches:
@@ -257,6 +269,8 @@ class Context:
                 self.entering[name].update(found)
             self.entering_placebo["full_buy_after_save"].update(
                 mr.entering_placebo(rows, m)["full_buy_after_save"])
+            self.entering_placebo_clean["full_buy_after_save"].update(
+                mr.entering_placebo(rows, m, clean=True)["full_buy_after_save"])
         self.by_mp = mr.group_by_match_player(self.rows)
         prep = ms.Prepared(self.rows)
         self.measures = {
@@ -294,14 +308,17 @@ def _nan() -> float:
     return float("nan")
 
 
+COUNT_KEYS = ("n_events", "n_window", "n_comparison", "n_duels", "n_matches", "n_obs_rounds")
+
+
 def _empty(counts=None) -> dict:
     base = ms.summarise(_nan(), [])
-    base.update(counts or {"n_events": 0, "n_window": 0, "n_comparison": 0, "n_duels": 0, "n_matches": 0})
+    base.update(counts or {k: 0 for k in COUNT_KEYS})
     return base
 
 
 def _counts(point: dict) -> dict:
-    return {k: point[k] for k in ("n_events", "n_window", "n_comparison", "n_duels", "n_matches")}
+    return {k: point[k] for k in COUNT_KEYS}
 
 
 def sensitivity_key(name: str, k: int, measure: str) -> str:
@@ -309,13 +326,22 @@ def sensitivity_key(name: str, k: int, measure: str) -> str:
     return f"{name}|{k}|{measure}|friend|no_score_diff"
 
 
+def placebo_clean_key(name: str, k: int, measure: str) -> str:
+    """Seed key of a D12 clean-placebo row: its own, so the declared placebo's draws are not reused."""
+    return f"{name}|{k}|{measure}|placebo_clean"
+
+
 def _effect(ctx: Context, window: dict, comparison: dict, measure: str, key: str, events,
             drop_controls: tuple = ()) -> dict:
+    """One pooled friend effect with its counts. D11: below ms.MIN_MATCHES matches holding an observation of the
+    measure it keeps the raw figure and the counts, and has no CI or p (and no bootstrap is run)."""
     stats = ms.match_stats(window, comparison, ctx.measures[measure], "friend", True, events=events,
                            drop_controls=drop_controls)
     point = ms.within_effect(stats)["friend"]
     if not math.isfinite(point["coef"]):
         return _empty(_counts(point))
+    if point["n_matches"] < ms.MIN_MATCHES:
+        return {**ms.floored(point["coef"]), **_counts(point)}
     draws = ms.bootstrap(stats, ctx.draws, ms.seed_for(BASE_SEED, key))
     return {**ms.summarise(point["coef"], draws), **_counts(point)}
 
@@ -358,8 +384,8 @@ def _compute_window(ctx: Context, unit) -> dict:
     events = ctx.events[name]
     found = mr.windows(events, ctx.by_mp, k, unknown=ctx.unknown[name])
     window, comparison = found
-    res = {"kind": "window", "name": name, "K": k, "pooled": {}, "placebo": {}, "placebo_label": None,
-           "friends": {}, "dropped": dict(found.dropped), "sensitivity": {}}
+    res = {"kind": "window", "name": name, "K": k, "pooled": {}, "placebo": {}, "placebo_clean": {},
+           "placebo_label": None, "friends": {}, "dropped": dict(found.dropped), "sensitivity": {}}
     for m in PRIMARY_MEASURES + SECONDARY_MEASURES:
         reason = ms.na_reason(name, m)
         if reason:
@@ -368,8 +394,11 @@ def _compute_window(ctx: Context, unit) -> dict:
         res["pooled"][m] = _effect(ctx, window, comparison, m, f"{name}|{k}|{m}|friend", events)
     placebo_w, placebo_c = mr.windows(events, ctx.by_mp, k, placebo=True, unknown=ctx.unknown[name])
     placebo_w, placebo_c = ms.drop_overlap(placebo_w, placebo_c)
+    clean_w, clean_c = mr.windows(events, ctx.by_mp, k, placebo=True, clean=True, unknown=ctx.unknown[name])
+    clean_w, clean_c = ms.drop_overlap(clean_w, clean_c)
     for m in PRIMARY_MEASURES:
         res["placebo"][m] = _effect(ctx, placebo_w, placebo_c, m, f"{name}|{k}|{m}|placebo", events)
+        res["placebo_clean"][m] = _effect(ctx, clean_w, clean_c, m, placebo_clean_key(name, k, m), events)
         if name in PRIMARY_EVENTS:
             res["sensitivity"][m] = _effect(ctx, window, comparison, m, sensitivity_key(name, k, m), events,
                                             drop_controls=("score_diff",))
@@ -381,15 +410,18 @@ def _compute_window(ctx: Context, unit) -> dict:
 def _compute_entering(ctx: Context, unit) -> dict:
     _kind, name, k = unit
     window, comparison, outcome = _split_entering(ctx, ctx.entering[name])
-    res = {"kind": "entering", "name": name, "K": k, "pooled": {}, "placebo": {}, "placebo_label": None,
-           "friends": {}, "dropped": _dropped(window, comparison)}
+    res = {"kind": "entering", "name": name, "K": k, "pooled": {}, "placebo": {}, "placebo_clean": {},
+           "placebo_label": None, "friends": {}, "dropped": _dropped(window, comparison)}
     for m in PRIMARY_MEASURES + SECONDARY_MEASURES:
         res["pooled"][m] = _effect(ctx, window, comparison, m, f"{name}|{k}|{m}|friend", outcome)
     if name in ctx.entering_placebo:
         pw, pc, pout = _split_entering(ctx, ctx.entering_placebo[name])
         pw, pc = ms.drop_overlap(pw, pc)
+        cw, cc, cout = _split_entering(ctx, ctx.entering_placebo_clean[name])
+        cw, cc = ms.drop_overlap(cw, cc)
         for m in PRIMARY_MEASURES:
             res["placebo"][m] = _effect(ctx, pw, pc, m, f"{name}|{k}|{m}|placebo", pout)
+            res["placebo_clean"][m] = _effect(ctx, cw, cc, m, placebo_clean_key(name, k, m), cout)
     else:
         res["placebo_label"] = mr.NO_PLACEBO[name]
     return res
@@ -420,25 +452,50 @@ def _compute_match(ctx: Context, unit) -> dict:
         source = [r for r in ctx.rows if r.round_number >= SECOND_HALF_FROM]
     per_measure = {m: ms.match_outcomes(source, ctx.measures[m]) for m in PRIMARY_MEASURES + SECONDARY_MEASURES}
     reference = _reference(name, per_measure["a"], level_of)
-    counts = ms.match_level_counts(per_measure["a"], level_of, reference)
+    # counts per measure: the matches behind a figure are those with an observation of that measure
+    counts = {m: ms.match_level_counts(rows, level_of, reference) for m, rows in per_measure.items()}
     found: dict = {}
     for m, match_rows in per_measure.items():
         point = ms.match_level_effect(match_rows, level_of, reference)
-        boot = ms.match_level_bootstrap(match_rows, level_of, reference, ctx.draws,
-                                        ms.seed_for(BASE_SEED, f"{name}|0|{m}|friend"))
+        boot = None
         for j, (level, est) in enumerate(point.items()):
-            eff = ms.summarise(est, boot[:, j]) if math.isfinite(est) else ms.summarise(_nan(), [])
-            found.setdefault(level, {})[m] = eff
+            c = counts[m].get(level, _NO_LEVEL)
+            if _level_needs_draws(est, c) and boot is None:
+                boot = ms.match_level_bootstrap(match_rows, level_of, reference, ctx.draws,
+                                                ms.seed_for(BASE_SEED, f"{name}|0|{m}|friend"))
+            found.setdefault(level, {})[m] = _level_effect(est, None if boot is None else boot[:, j], c)
     levels = []
     for level in sorted(found, key=str):
-        c = counts.get(level, {"n_matches": 0, "n_players": 0})
-        if c["n_matches"] == 0:  # a level only strangers hold: not stored, not printed, not in the BH family
-            continue
+        by_m = {m: found[level].get(m, _level_effect(_nan(), None, _NO_LEVEL)) for m in per_measure}
+        if all(e["n_matches"] == 0 for e in by_m.values()):
+            continue  # a level only strangers hold: not stored, not printed, not in the BH family
+        c = counts["a"].get(level, _NO_LEVEL)
         levels.append({"level": _level_json(name, level), "n_matches": c["n_matches"],
-                       "n_players": c["n_players"],
-                       "pooled": {m: found[level].get(m, _empty()) for m in per_measure}})
+                       "n_players": c["n_players"], "pooled": by_m})
     return {"kind": "match", "name": name, "K": 0, "reference": _level_json(name, reference),
             "levels": levels, "dropped": {}}
+
+
+_NO_LEVEL = {"n_matches": 0, "n_players": 0, "ref_matches": 0, "n_both": 0}
+
+
+def _level_needs_draws(est: float, c: dict) -> bool:
+    return (math.isfinite(est) and c["n_both"] > 0 and c["n_matches"] >= ms.MIN_MATCHES
+            and c["ref_matches"] >= ms.MIN_MATCHES)
+
+
+def _level_effect(est: float, draws, c: dict) -> dict:
+    """A match-level figure with its counts. D11: below the floor (the level's or the reference level's matches
+    holding an observation) the raw figure only. F7: with no friend holding both the level and the reference
+    there is no within-player contrast: no estimate at all (lstsq would otherwise print 0 with a zero-width CI)."""
+    extra = {k: c[k] for k in ("n_matches", "n_players", "ref_matches", "n_both")}
+    if c["n_both"] == 0:
+        return {**ms.summarise(_nan(), []), **extra, "not_estimable": True}
+    if not math.isfinite(est):
+        return {**ms.summarise(_nan(), []), **extra}
+    if not _level_needs_draws(est, c):
+        return {**ms.floored(est), **extra}
+    return {**ms.summarise(est, draws), **extra}
 
 
 def compute_unit(ctx: Context, unit) -> dict:
@@ -511,9 +568,20 @@ def _effect_cell(e, m: str) -> str:
 
 
 def _ci_cell(e) -> str:
-    if e is None or "na" in e or not math.isfinite(e.get("lo", _nan())):
+    """The CI; n/a (with the reason when there is one) below the D11 floor or when nothing can be estimated, and
+    flagged when some bootstrap draws were NaN so the interval rests on fewer draws."""
+    if e is None or "na" in e:
         return "n/a"
-    return f"[{_num(e['lo'])}, {_num(e['hi'])}]"
+    if e.get("below_floor"):
+        return f"n/a (under {ms.MIN_MATCHES} matches)"
+    if e.get("not_estimable"):
+        return "n/a (no friend has both levels)"
+    if not math.isfinite(e.get("lo", _nan())):
+        return "n/a"
+    cell = f"[{_num(e['lo'])}, {_num(e['hi'])}]"
+    if e.get("n_dropped", 0) > 0:
+        cell += f" ({e['n_draws']} of {e['n_draws'] + e['n_dropped']} draws)"
+    return cell
 
 
 def _p_cell(e) -> str:
@@ -530,9 +598,39 @@ def _shrunk_cell(f: dict, m: str) -> str:
 
 
 def _n_cells(e) -> list:
+    """events, window rounds, comparison rounds, duels, matches. Window rounds and matches are the ones that hold
+    an observation of the figure's measure (measure a: a duel); comparison rounds are all of them."""
     if e is None or "n_events" not in e:
         return ["–"] * 5
-    return [str(e[k]) for k in ("n_events", "n_window", "n_comparison", "n_duels", "n_matches")]
+    return [str(e["n_events"]), str(e.get("n_obs_rounds", e["n_window"])), str(e["n_comparison"]),
+            str(e["n_duels"]), str(e["n_matches"])]
+
+
+def _match_level_n(e) -> list:
+    """Match-level rows have no event or round counts: the matches at the level that hold an observation."""
+    return ["–", "–", "–", "–", str(e["n_matches"])]
+
+
+PLACEBO_HEAD = ["Placebo effect", "Placebo 95% CI", "Placebo window rounds", "Placebo matches",
+                "Clean placebo effect", "Clean placebo 95% CI", "Clean placebo window rounds",
+                "Clean placebo matches"]
+
+
+def _placebo_n(e) -> list:
+    if e is None or "n_matches" not in e:
+        return ["–", "–"]
+    return [str(e.get("n_obs_rounds", e["n_window"])), str(e["n_matches"])]
+
+
+def _placebo_cells(res: dict, m: str) -> list:
+    """The declared placebo and the D12 clean placebo for one measure: effect, CI, window rounds, matches each."""
+    if res["placebo_label"]:
+        return [res["placebo_label"], "–", "–", "–", res["placebo_label"], "–", "–", "–"]
+    out = []
+    for key in ("placebo", "placebo_clean"):
+        pe = res.get(key, {}).get(m)
+        out += [_effect_cell(pe, m), _ci_cell(pe)] + _placebo_n(pe)
+    return out
 
 
 def _name_of(names: dict, pid) -> str:
@@ -581,16 +679,23 @@ def _expl_entries(results: dict) -> list:
 
 
 def _adjusted_cells(effs: list, correct) -> list:
-    """Display strings of `correct` (holm or bh) over the effects' raw p. A raw p of 0 ("< 1/draws") enters the
-    correction as 1/draws, so its adjusted value is an upper bound and prints as "< x", never a bare 0."""
+    """Display strings of `correct` (holm or bh) over the effects' raw p. A raw p of 0 ("< 2/draws": p is 2 x the
+    share, so 2/draws is the smallest value it can take) enters the correction as 2/draws, so its adjusted value
+    is an upper bound and prints as "< x", never a bare 0. A p that is NaN (a row below the floor, not
+    estimable) is outside the family and prints n/a."""
     ps, bounded = [], []
     for e in effs:
         p = e["p"]
         zero = math.isfinite(p) and p == 0 and e.get("n_draws", 0) > 0
-        ps.append(1.0 / e["n_draws"] if zero else p)
+        ps.append(2.0 / e["n_draws"] if zero else p)
         bounded.append(zero)
     return [("< " if z else "") + _num(v, ".3g") if math.isfinite(v) else "n/a"
             for v, z in zip(correct(ps), bounded)]
+
+
+def _family(entries: list) -> list:
+    """The entries that are in the family: those with a p (below-floor and not-estimable rows have none)."""
+    return [e for e in entries if math.isfinite(e["eff"].get("p", _nan()))]
 
 
 def _bh_map(results: dict) -> tuple:
@@ -611,11 +716,7 @@ def _window_row(res: dict, m: str, holm=None, with_placebo: bool = True) -> list
     if holm is not None:
         row.append(holm.get((res["name"], m), "n/a") if res["K"] == HOLM_K else "–")
     if with_placebo:
-        if res["placebo_label"]:
-            row += [res["placebo_label"], "–"]
-        else:
-            pe = res["placebo"].get(m)
-            row += [_effect_cell(pe, m), _ci_cell(pe)]
+        row += _placebo_cells(res, m)
     return row + _n_cells(e)
 
 
@@ -632,15 +733,30 @@ def render(results: dict, meta: dict, names: dict) -> str:
     add(f"- Bootstrap: cluster by match, {meta['draws']} draws per interval; seed = base {BASE_SEED} plus a stable "
         "hash of each condition's key. The 95% CI is the 2.5 and 97.5 percentiles of the draws; raw p is 2 times "
         "the share of draws at or past 0 on the other side of the estimate (capped at 1; \"< x\" means no draw "
-        "crossed 0).")
+        "crossed 0, and x is 2/draws, the smallest value p can take). Draws that came out NaN are dropped; a "
+        "row that rests on fewer draws says so beside its CI.")
+    add(f"- Row floor (D11): every printed CI, p, Holm and BH value needs at least {ms.MIN_MATCHES} matches "
+        "behind the figure, the matches that hold an observation of that measure (for measure a, a window duel). "
+        "A match-level row also needs that many matches at its reference level. Below it the raw figure and the "
+        "counts are shown, CI and p are n/a, and the row is not in the BH family (nor, if it is a Holm member, "
+        "among the Holm tests).")
     add("- Units: measure a is the state-adjusted duel win rate in percentage points (pp); measure b is the "
         "combined per-round score in SD units; kills per round in kills; first-blood rate in pp.")
     add("- Placebo: the same model on the rounds just before the event (K rounds), which the event cannot have "
-        "caused; it sits beside each effect with its own CI. A forward effect with a placebo of similar size and "
-        "sign is not a momentum effect. Conditions defined by the rounds before them, and match-level "
+        "caused; it sits beside each effect with its own CI and its own n (window rounds and matches). A forward "
+        "effect with a placebo of similar size and sign is not a momentum effect. The declared placebo keeps "
+        "rounds that follow an earlier event; the clean placebo (D12, added after the first report was read; "
+        "the declared placebo is unchanged) leaves out every round that lies in any event's forward window, is "
+        "uncorrected, and has its own seed keys. Conditions defined by the rounds before them, and match-level "
         "conditions, have no placebo (the reason is printed in the placebo column).")
+    add("- Measure b uses the stored Impact score, which also reads the next round's economy (and in rounds 2 "
+        "and 14 the next round's deaths and kills), so a round's measure b is not a property of that round alone: "
+        "read measure b and its placebo with that in mind. Measure a, kills per round and first blood are "
+        "unaffected.")
     add("- Primary measures drop event rounds from both the outcome and the comparison set. With no true effect "
-        "that keeps the comparison unbiased, but it shrinks any true effect toward 0 (it never inflates one).")
+        "that exclusion keeps the comparison unbiased, but it shrinks any true effect toward 0 (this exclusion "
+        "alone never inflates an effect; the declared controls are a separate matter and lean about +0.5 point "
+        "upward under no effect, see the score-difference sensitivity section).")
     add("")
 
     add("## Counts per condition")
@@ -661,8 +777,10 @@ def render(results: dict, meta: dict, names: dict) -> str:
     L += _table(["Condition", "K", "Level"] + N_HEAD, rows)
     add("")
     add("n events: friends' events (outcome rounds for entering-state conditions); window rounds: their outcome "
-        "rounds kept; comparison rounds: the same player-matches' comparison rounds; duels: duels in the window "
-        "rounds; matches: matches with friend window rows (match-level: friend matches at the level).")
+        "rounds kept that hold an observation of the measure (measure a: rounds with a duel); comparison rounds: "
+        "the same player-matches' comparison rounds, all of them; duels: duels in the window rounds; matches: "
+        "matches with an observation in the friends' window rows (measure a: matches with a duel in the window; "
+        "match-level: friend matches at the level that hold one).")
     add("")
 
     holm = _holm_map(results)
@@ -673,11 +791,11 @@ def render(results: dict, meta: dict, names: dict) -> str:
         for k in KS:
             for m in PRIMARY_MEASURES:
                 rows.append(_window_row(results[f"window|{e}|{k}"], m, holm))
-    L += _table(["Event", "K", "Measure", "Effect", "95% CI", "raw p", "Holm p (K=2)", "Placebo effect",
-                 "Placebo 95% CI"] + N_HEAD, rows)
+    L += _table(["Event", "K", "Measure", "Effect", "95% CI", "raw p", "Holm p (K=2)"] + PLACEBO_HEAD + N_HEAD,
+                rows)
     add("")
-    add("Holm family: multikill and first_kill, times measures a and b, at K=2 (four tests). Other K are "
-        "reported without correction.")
+    add("Holm family: multikill and first_kill, times measures a and b, at K=2 (four tests, or fewer when a "
+        "member is below the row floor). Other K are reported without correction.")
     add("")
 
     add("## Multikill variants (no correction)")
@@ -690,8 +808,7 @@ def render(results: dict, meta: dict, names: dict) -> str:
         for k in KS:
             for m in PRIMARY_MEASURES:
                 rows.append(_window_row(results[f"window|{e}|{k}"], m))
-    L += _table(["Event", "K", "Measure", "Effect", "95% CI", "raw p", "Placebo effect", "Placebo 95% CI"]
-                + N_HEAD, rows)
+    L += _table(["Event", "K", "Measure", "Effect", "95% CI", "raw p"] + PLACEBO_HEAD + N_HEAD, rows)
     add("")
 
     add("## Score-difference sensitivity (uncorrected)")
@@ -725,27 +842,25 @@ def render(results: dict, meta: dict, names: dict) -> str:
         if res["kind"] == "match":
             if not res["levels"]:
                 rows.append([name, f"(none besides reference {_level_text(res['reference'], names)})", "–",
-                             "n/a", "n/a", "n/a", "n/a", mr.NO_PLACEBO[name], "–"] + ["–"] * 5)
+                             "n/a", "n/a", "n/a", "n/a"] + [mr.NO_PLACEBO[name]] * 2 + ["–"] * 6 + ["–"] * 5
+                            + ["–"])
                 continue
             for lv in res["levels"]:
                 for m in PRIMARY_MEASURES:
                     eid = (unit_key(unit), lv["level"]["text"], str(lv["level"]["squad"]), m)
                     eff = lv["pooled"][m]
                     rows.append([name, f"{_level_text(lv['level'], names)} vs {_level_text(res['reference'], names)}",
-                                 m, _effect_cell(eff, m), _ci_cell(eff), _p_cell(eff), qmap.get(eid, "n/a"),
-                                 mr.NO_PLACEBO[name], "–", "–", "–", "–", "–", str(lv["n_matches"])])
+                                 m, _effect_cell(eff, m), _ci_cell(eff), _p_cell(eff), qmap.get(eid, "n/a")]
+                                + _placebo_cells({"placebo_label": mr.NO_PLACEBO[name]}, m)
+                                + _match_level_n(eff) + [str(eff["ref_matches"])])
         elif name in mr.AFTER_ROUND_NAMES or res["kind"] == "entering":
             for m in PRIMARY_MEASURES:
                 eid = (unit_key(unit), "", "", m)
                 eff = res["pooled"][m]
-                if res["placebo_label"]:
-                    pl = [res["placebo_label"], "–"]
-                else:
-                    pl = [_effect_cell(res["placebo"].get(m), m), _ci_cell(res["placebo"].get(m))]
                 rows.append([name, _tag(res), m, _effect_cell(eff, m), _ci_cell(eff), _p_cell(eff),
-                             qmap.get(eid, "n/a")] + pl + _n_cells(eff))
-    L += _table(["Condition", "Level / K", "Measure", "Effect", "95% CI", "raw p", "BH q", "Placebo effect",
-                 "Placebo 95% CI"] + N_HEAD, rows)
+                             qmap.get(eid, "n/a")] + _placebo_cells(res, m) + _n_cells(eff) + ["–"])
+    L += _table(["Condition", "Level / K", "Measure", "Effect", "95% CI", "raw p", "BH q"] + PLACEBO_HEAD
+                + N_HEAD + ["Reference matches"], rows)
     add("")
     add("Every exploratory condition is shown, nulls included. Entering-state conditions are K=1: the outcome "
         "round is the round in that state, compared with the player-match's other rounds (full buy after a save: "
@@ -766,6 +881,16 @@ def render(results: dict, meta: dict, names: dict) -> str:
         "is biased upward). Together they bias toward a negative effect of being ahead in kills. The bias can be "
         "large, so read neither the size nor the sign of these two rows as an effect of being ahead or behind.")
     add("")
+    add("Caveat, full_buy_after_save: its placebo is the save or eco round itself, compared with the "
+        "player-match's full-buy rounds, so it mostly measures the economy gap between those rounds (a linear "
+        "loadout control only partly absorbs it) and is not like for like with the forward effect. Do not read "
+        "a similar placebo as \"no momentum\", or a different one as proof of it. Its clean placebo is the same "
+        "set: no round before a full buy after a save is itself a full buy after a save.")
+    add("")
+    add("Match-level rows: a level needs at least one friend who has both that level and the reference level "
+        "(otherwise there is no within-player contrast and the row is n/a), and the squad reference is fixed to "
+        "\"other\".")
+    add("")
 
     add("## Secondary measures (no correction)")
     add("")
@@ -785,14 +910,15 @@ def render(results: dict, meta: dict, names: dict) -> str:
                     eff = lv["pooled"][m]
                     rows.append([res["name"], f"{_level_text(lv['level'], names)} vs "
                                  f"{_level_text(res['reference'], names)}", MEASURE_LABEL[m],
-                                 _effect_cell(eff, m), _ci_cell(eff), _p_cell(eff), "–", "–", "–", "–",
-                                 str(lv["n_matches"])])
+                                 _effect_cell(eff, m), _ci_cell(eff), _p_cell(eff)] + _match_level_n(eff)
+                                + [str(eff["ref_matches"])])
             continue
         for m in SECONDARY_MEASURES:
             eff = res["pooled"][m]
             rows.append([res["name"], _tag(res), MEASURE_LABEL[m], _effect_cell(eff, m), _ci_cell(eff),
-                         _p_cell(eff)] + _n_cells(eff))
-    L += _table(["Condition", "Level / K", "Measure", "Effect", "95% CI", "raw p"] + N_HEAD, rows)
+                         _p_cell(eff)] + _n_cells(eff) + ["–"])
+    L += _table(["Condition", "Level / K", "Measure", "Effect", "95% CI", "raw p"] + N_HEAD
+                + ["Reference matches"], rows)
     add("")
 
     add("## Per friend (primary conditions)")
@@ -803,7 +929,8 @@ def render(results: dict, meta: dict, names: dict) -> str:
         f"only with at least {ms.PER_FRIEND_MIN_MATCHES} matches holding their outcome rounds for that condition "
         "(the matches column); below that the raw figure and counts are shown, CI and shrunk are n/a, and the "
         "friend is left out of tau^2. A raw figure with no observation behind it (measure a with no duel in the "
-        "window) is n/a. Friends with no window rows are left out.")
+        "window) is n/a. Friends with no window rows are left out. The matches column counts only matches that "
+        "hold an observation of the measure (measure a: a duel in the window).")
     add("")
     rows = []
     for e in PRIMARY_EVENTS:
@@ -820,21 +947,30 @@ def render(results: dict, meta: dict, names: dict) -> str:
 
     add("## Correction families")
     add("")
+    n_holm = sum(1 for e in PRIMARY_EVENTS for m in PRIMARY_MEASURES
+                 if math.isfinite(results[f"window|{e}|{HOLM_K}"]["pooled"][m].get("p", _nan())))
     add("Holm family (primary, K=2): " + ", ".join(f"{e} x {m}" for e in PRIMARY_EVENTS for m in PRIMARY_MEASURES)
-        + ".")
+        + f". {n_holm} of 4 tests have a p (a member below the {ms.MIN_MATCHES}-match floor stays n/a and is "
+        "not counted in the Holm multiplier).")
     add("")
-    add(f"BH family (exploratory, {len(entries)} tests; every row of the exploratory table, measures a and b "
-        "counted separately): after-round events at K=2, entering-state conditions at K=1, and each match-level "
-        "level against its reference level once:")
+    family = _family(entries)
+    add(f"BH family (exploratory, {len(family)} tests; every row of the exploratory table that has a p, measures "
+        "a and b counted separately; rows below the row floor or not estimable are shown but are not in it): "
+        "after-round events at K=2, entering-state conditions at K=1, and each match-level level against its "
+        "reference level once:")
     add("")
     members: dict = defaultdict(int)
-    for en in entries:
+    for en in family:
         members[en["res"]["name"]] += 1
     for name, n in members.items():
         add(f"- {name}: {n}")
     add("")
+    add("kills_ahead and kills_behind (biased, see the caveat above) are in the BH family as declared, and their "
+        "near-zero p-values lower the q of the other rows.")
+    add("")
     add("Not in a family (reported without correction): multikill_3k, multikill_quick, K=1 and K=3 of the "
-        "primary events, the secondary measures, every placebo, and the score-difference sensitivity rows.")
+        "primary events, the secondary measures, every placebo (the declared one and the clean placebo), and the score-difference "
+        "sensitivity rows.")
     add("")
 
     add("## Exclusions by reason")
@@ -915,14 +1051,15 @@ def cmd_export(args) -> int:
         path = _part_path(parts_dir, ids[0])
         part_paths.append(path)
         stored = _read_part(path) if path.exists() else None
-        if stored is not None and stored.get("ids") == ids:
-            print(f"[{n}/{len(batches)}] {len(ids)} matches: skipped (part already written)", file=sys.stderr,
-                  flush=True)
+        if stored is not None and stored.get("ids") == ids and stored.get("friends") == sorted(friend_ids):
+            print(f"[{n}/{len(batches)}] {len(ids)} matches: skipped (part from the interrupted run)",
+                  file=sys.stderr, flush=True)
             continue
-        _write_part(path, ids, source.fetch(ids, friend_ids))
+        _write_part(path, ids, source.fetch(ids, friend_ids), friend_ids)
         print(f"[{n}/{len(batches)}] {len(ids)} matches: written", file=sys.stderr, flush=True)
     names = source.names(friend_ids)
     _join_parts(out, part_paths, names)
+    shutil.rmtree(parts_dir, ignore_errors=True)  # the parts only resume an interrupted run
     print(f"wrote {out}", file=sys.stderr)
     return 0
 

@@ -5,6 +5,7 @@ A toy cache of simulated matches goes through `momentum_research report`; the te
 
 import gzip
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -137,6 +138,231 @@ def test_per_friend_paragraph_states_the_floor(report_text):
     assert "20 matches" in section
 
 
+# ---------------------------------------------------------------- D11: the row floor
+
+def _levels_ctx(cache_file, assign):
+    """A Context whose session levels are exactly `assign(pid, match index) -> level or None` for the friends."""
+    matches, _names = mres.load_cache(cache_file)
+    ctx = mres.Context(matches, 20)
+    ctx._levels = {n: {} for n in mr.MATCH_LEVEL_NAMES}
+    for i, m in enumerate(matches):
+        for pid in sorted(set(m.player_id.values())):
+            if pid > 100:
+                continue
+            level = assign(pid, i)
+            if level is not None:
+                ctx._levels["session"][(pid, m.match_id)] = level
+    return ctx
+
+
+def _level_row(res, level):
+    return next(lv for lv in res["levels"] if lv["level"]["text"] == str(level))
+
+
+def test_a_match_level_at_nineteen_matches_shows_the_raw_figure_but_no_ci_or_p(cache_file):
+    ctx = _levels_ctx(cache_file, lambda pid, i: 2 if (pid == 1 and i < 19) else 1)
+    res = mres._roundtrip(mres.compute_unit(ctx, ("match", "session", 0)))
+    eff = _level_row(res, 2)["pooled"]["a"]
+    assert eff["n_matches"] == 19 and eff["below_floor"] is True
+    assert eff["est"] == eff["est"]  # the raw figure is there (not NaN)
+    assert eff["lo"] != eff["lo"] and eff["p"] != eff["p"] and eff["p_label"] == "n/a"
+    assert eff["ref_matches"] >= 20
+
+
+def test_a_match_level_at_twenty_matches_gets_its_ci(cache_file):
+    ctx = _levels_ctx(cache_file, lambda pid, i: 2 if (pid == 1 and i < 20) else 1)
+    res = mres._roundtrip(mres.compute_unit(ctx, ("match", "session", 0)))
+    eff = _level_row(res, 2)["pooled"]["a"]
+    assert eff["n_matches"] == 20 and not eff.get("below_floor")
+    assert eff["lo"] == eff["lo"] and eff["p"] == eff["p"]
+
+
+def test_the_reference_level_needs_twenty_matches_too(cache_file):
+    ctx = _levels_ctx(cache_file, lambda pid, i: 1 if i < 19 else 2)
+    res = mres._roundtrip(mres.compute_unit(ctx, ("match", "session", 0)))
+    eff = _level_row(res, 2)["pooled"]["a"]
+    assert eff["n_matches"] == 41 and eff["ref_matches"] == 19
+    assert eff["below_floor"] is True and eff["lo"] != eff["lo"]
+
+
+def test_a_level_no_friend_shares_with_the_reference_is_not_estimable(cache_file):
+    """F7: friend 1 only at level 2, friend 2 only at the reference: lstsq used to give +0.00 [0.00, 0.00]."""
+    ctx = _levels_ctx(cache_file, lambda pid, i: 2 if pid == 1 else 1 if pid == 2 else None)
+    res = mres._roundtrip(mres.compute_unit(ctx, ("match", "session", 0)))
+    for m in ("a", "b", "kills", "first_blood"):
+        eff = _level_row(res, 2)["pooled"][m]
+        assert eff["not_estimable"] is True and eff["est"] != eff["est"], m
+        assert eff["p_label"] == "n/a"
+    cell = mres._ci_cell(_level_row(res, 2)["pooled"]["a"])
+    assert "no friend has both" in cell
+    assert mres._effect_cell(_level_row(res, 2)["pooled"]["a"], "a") == "n/a"
+
+
+def test_floored_and_unestimable_rows_are_not_in_the_bh_family(cache_file):
+    ctx = _levels_ctx(cache_file, lambda pid, i: 2 if (pid == 1 and i < 19) else 1)
+    res = mres._roundtrip(mres.compute_unit(ctx, ("match", "session", 0)))
+    entries = mres._expl_entries({"match|session|0": res})
+    assert entries and mres._family([e for e in entries]) == []
+    q = mres._adjusted_cells([e["eff"] for e in entries], mres.ms.bh)
+    assert q == ["n/a"] * len(entries)
+
+
+def test_the_squad_reference_is_fixed_to_other():
+    assert mres.FIXED_REFERENCE["squad"] == "other"
+    assert mres._reference("squad", [], {}) == "other"
+
+
+def test_pooled_rows_below_the_floor_are_floored_too(cache_file):
+    matches, _names = mres.load_cache(cache_file)
+    few = matches[:19]  # 19 matches in all: every pooled figure rests on fewer than 20
+    ctx = mres.Context(few, 20)
+    res = mres._roundtrip(mres.compute_unit(ctx, ("window", "multikill", 2)))
+    for m in ("a", "b", "kills", "first_blood"):
+        e = res["pooled"][m]
+        assert e["n_matches"] <= 19 and e["below_floor"] is True and e["p_label"] == "n/a", m
+        assert e["est"] == e["est"]
+        for key in ("placebo", "placebo_clean", "sensitivity"):
+            if m in res[key]:
+                e2 = res[key][m]
+                assert e2.get("below_floor") is True or e2["est"] != e2["est"], (key, m)
+                assert e2["p_label"] == "n/a"
+    for friend in res["friends"]["a"].values():
+        assert friend["p_label"] == "n/a" and friend.get("below_floor") is True
+
+
+def test_the_report_states_the_row_floor(report_text):
+    assert "at least 20 matches" in report_text
+    assert "not in the BH family" in report_text
+
+
+def test_a_figure_with_dropped_draws_says_so():
+    e = {"est": 1.0, "lo": 0.5, "hi": 2.0, "n_draws": 90, "n_dropped": 10}
+    assert "90 of 100 draws" in mres._ci_cell(e)
+    assert "draws" not in mres._ci_cell({**e, "n_dropped": 0})
+
+
+def test_every_table_row_is_as_wide_as_its_header(report_text):
+    for block in report_text.split("\n\n"):  # a table is a run of lines with no blank line in it
+        lines = [ln for ln in block.splitlines() if ln.startswith("|")]
+        if not lines:
+            continue
+        width = lines[0].count("|")
+        assert all(ln.count("|") == width for ln in lines), lines[0]
+
+
+def test_bh_family_size_counts_only_rows_with_a_p(report_text):
+    section = report_text.split("## Correction families")[1].split("\n## ")[0]
+    line = next(ln for ln in section.splitlines() if ln.startswith("BH family"))
+    stated = int(re.search(r"exploratory, (\d+) tests", line).group(1))
+    counted = sum(int(ln.rsplit(": ", 1)[1]) for ln in section.splitlines() if ln.startswith("- "))
+    assert stated == counted
+
+
+def test_holm_family_states_how_many_of_its_four_have_a_p(report_text):
+    section = report_text.split("## Correction families")[1].split("\n## ")[0]
+    assert re.search(r"Holm family \(primary, K=2\): .*\b[0-4] of 4\b", section)
+
+
+# ---------------------------------------------------------------- F12: the bound is 2 / draws
+
+def test_zero_p_label_and_correction_input_use_two_over_draws():
+    assert mres.ms.summarise(1.0, list(range(1, 21)))["p_label"] == "< 0.1"
+    cells = mres._adjusted_cells([_eff(0.0, 100), _eff(0.5, 100)], mres.ms.bh)
+    assert cells[0] == "< 0.04"  # (2 / 100) x 2 tests / rank 1
+
+
+def test_report_explains_the_two_over_draws_bound(report_text):
+    assert "2/draws" in report_text and "1/draws" not in report_text
+
+
+# ---------------------------------------------------------------- F4 / F5 / F6 / F9 / F10 / F11: the report's words
+
+def test_clean_placebo_columns_are_beside_the_declared_one(report_text):
+    primary = report_text.split("## Primary")[1].split("\n## ")[0]
+    header = next(ln for ln in primary.splitlines() if ln.startswith("| Event"))
+    for col in ("Placebo effect", "Placebo 95% CI", "Placebo window rounds", "Placebo matches",
+                "Clean placebo effect", "Clean placebo 95% CI", "Clean placebo window rounds",
+                "Clean placebo matches"):
+        assert col in header, col
+    assert "added after the first report was read" in report_text
+    assert "declared placebo is unchanged" in report_text
+
+
+def test_clean_placebo_is_a_second_result_with_its_own_seed(cache_file):
+    matches, _names = mres.load_cache(cache_file)
+    ctx = mres.Context(matches, 10)
+    res = mres.compute_unit(ctx, ("window", "multikill", 2))
+    assert set(res["placebo_clean"]) == {"a", "b"}
+    for m in ("a", "b"):
+        assert res["placebo_clean"][m]["n_window"] <= res["placebo"][m]["n_window"]
+    assert any(res["placebo_clean"][m]["n_window"] < res["placebo"][m]["n_window"] for m in ("a", "b"))
+    keys = {mres.placebo_clean_key("multikill", 2, m) for m in ("a", "b")}
+    assert len(keys) == 2
+    assert not keys & {"multikill|2|a|placebo", "multikill|2|b|placebo", "multikill|2|a|friend"}
+    assert not keys & {mres.sensitivity_key("multikill", 2, m) for m in ("a", "b")}
+    ent = mres.compute_unit(ctx, ("entering", "full_buy_after_save", 1))
+    assert set(ent["placebo_clean"]) == {"a", "b"}
+    assert not mres.compute_unit(ctx, ("entering", "kills_ahead", 1))["placebo_clean"]
+
+
+def test_the_clean_placebo_is_in_no_correction_family(report_text, cache_file):
+    section = report_text.split("## Correction families")[1].split("\n## ")[0]
+    assert "clean placebo" in section.lower()
+
+
+def test_placebo_figures_carry_their_own_n(cache_file):
+    matches, _names = mres.load_cache(cache_file)
+    ctx = mres.Context(matches, 10)
+    res = mres._roundtrip(mres.compute_unit(ctx, ("window", "multikill", 2)))
+    for key in ("placebo", "placebo_clean"):
+        for m in ("a", "b"):
+            cells = mres._placebo_cells(res, m)[:4] if key == "placebo" else mres._placebo_cells(res, m)[4:]
+            assert cells[2] != "–" and cells[3] != "–"
+            assert cells[2] == str(res[key][m]["n_obs_rounds"]) and cells[3] == str(res[key][m]["n_matches"])
+
+
+def test_full_buy_after_save_row_is_caveated_as_not_like_for_like(report_text):
+    assert "full_buy_after_save" in report_text
+    caveat = report_text.split("Caveat, full_buy_after_save")[1].split("\n\n")[0]
+    assert "not like for like" in caveat and "economy" in caveat
+
+
+def test_measure_b_note_says_impact_reads_the_next_round(report_text):
+    assert "next round's economy" in report_text
+    note = report_text.split("next round's economy")[0].split("\n")[-1].lower()
+    assert "measure b" in note
+    assert "rounds 2 and 14" in report_text
+    after = report_text.split("next round's economy")[1].split("\n")[0].lower()
+    assert "measure a" in after and "unaffected" in after
+
+
+def test_the_never_inflates_sentence_is_about_the_exclusion_only(report_text):
+    line = next(ln for ln in report_text.splitlines() if "never inflates" in ln)
+    assert "exclusion" in line and "+0.5" in line
+    assert "shrinks any true effect toward 0" in line
+
+
+def test_families_note_names_the_biased_kills_rows_as_members(report_text):
+    section = report_text.split("## Correction families")[1].split("\n## ")[0]
+    assert "kills_ahead and kills_behind" in section and "lower" in section
+
+
+def test_match_level_rows_show_the_reference_n(report_text):
+    exploratory = report_text.split("## Exploratory conditions")[1].split("\n## ")[0]
+    header = next(ln for ln in exploratory.splitlines() if ln.startswith("| Condition"))
+    assert "Reference matches" in header
+    secondary = report_text.split("## Secondary measures")[1].split("\n## ")[0]
+    assert "Reference matches" in next(ln for ln in secondary.splitlines() if ln.startswith("| Condition"))
+
+
+def test_counts_note_says_what_window_rounds_and_matches_count(report_text):
+    assert "a duel" in report_text.split("matches: matches with")[1].split("\n\n")[0]
+
+
+def test_module_docstring_names_no_partial_option():
+    assert "--partial" not in mres.__doc__
+
+
 def _eff(p, n_draws=1000):
     return {"p": p, "n_draws": n_draws}
 
@@ -150,11 +376,11 @@ def _fake_results(ps):
 def test_adjusted_zero_p_prints_an_upper_bound_never_a_bare_zero():
     holm = mres._holm_map(_fake_results([0.0, 0.01, 0.2, float("nan")]))
     cells = list(holm.values())
-    assert cells[0] == "< 0.003"  # three finite tests: 3 x 1/1000
+    assert cells[0] == "< 0.006"  # three finite tests: 3 x 2/1000 (F12: p is 2 x the share)
     assert cells[3] == "n/a"
     assert cells[1] != "0" and cells[2] != "0"
     holm4 = mres._holm_map(_fake_results([0.0, 0.01, 0.2, 0.5]))
-    assert holm4[("multikill", "a")] == "< 0.004"
+    assert holm4[("multikill", "a")] == "< 0.008"
     cells = mres._adjusted_cells([_eff(0.0), _eff(0.0), _eff(0.3), _eff(float("nan"))], mres.ms.bh)
     assert cells[0].startswith("< ") and cells[1].startswith("< ") and cells[3] == "n/a"
     assert all(c not in ("0", "0.0") for c in cells)
@@ -229,8 +455,43 @@ def test_cache_inside_the_repo_exits_2(tmp_path):
 
 def test_path_check_is_case_insensitive_on_windows(tmp_path):
     shouty = str(REPO / "WEBAPP" / "x.md")
-    assert mres.inside_repo(Path(shouty)) == (sys.platform == "win32")
+    # on Windows the folder is the same one; elsewhere REPO/WEBAPP does not exist, but REPO itself still has .git
+    assert mres.inside_repo(Path(shouty)) is True
     assert not mres.inside_repo(tmp_path / "x.md")
+
+
+def _fake_checkouts(tmp_path):
+    """A main checkout (.git folder), a worktree (.git file) and a bare folder, side by side."""
+    main = tmp_path / "main"
+    (main / ".git").mkdir(parents=True)
+    (main / "webapp").mkdir()
+    wt = tmp_path / "wt"
+    (wt / "webapp").mkdir(parents=True)
+    (wt / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    return main, wt, plain
+
+
+def test_a_path_in_any_checkout_is_inside_the_repo(tmp_path):
+    """F8 / R7: the main checkout, a sibling worktree and anything under them are refused, not just this one."""
+    main, wt, plain = _fake_checkouts(tmp_path)
+    for path in (main / "webapp" / "r.md", wt / "webapp" / "r.md", wt / "r.md", main / "deep" / "er" / "x.json",
+                 main):
+        assert mres.inside_repo(path), path
+    assert not mres.inside_repo(plain / "r.md")
+
+
+def test_out_in_another_checkout_exits_2_for_every_command(tmp_path, cache_file, monkeypatch):
+    main, wt, plain = _fake_checkouts(tmp_path)
+    for bad in (main / "webapp" / "r.md", wt / "webapp" / "r.md"):
+        assert mres.main(["report", "--cache", str(cache_file), "--out", str(bad), "--draws", DRAWS]) == 2
+        assert mres.main(["export", "--out", str(bad)]) == 2
+        assert not bad.exists() and not Path(str(bad) + ".partial.json").exists()
+        assert not Path(str(bad) + ".parts").exists()
+    # a cache in another checkout is refused too
+    assert mres.main(["report", "--cache", str(wt / "webapp" / "c.json.gz"), "--out", str(plain / "r.md"),
+                      "--draws", DRAWS]) == 2
 
 
 def test_export_out_inside_the_repo_exits_2():
@@ -274,14 +535,12 @@ def _export(monkeypatch, source, out):
     return mres.main(["export", "--out", str(out)])
 
 
-def test_export_writes_parts_and_a_loadable_cache(toy, tmp_path, monkeypatch, small_batches):
+def test_export_writes_a_loadable_cache_in_batches_and_removes_its_parts(toy, tmp_path, monkeypatch, small_batches):
     source = FakeSource(toy, FRIEND_NAMES, {**FRIEND_NAMES, **STRANGER_NAMES})
     out = tmp_path / "cache.json.gz"
     assert _export(monkeypatch, source, out) == 0
-    parts = sorted(Path(str(out) + ".parts").glob("*.json.gz"))
-    assert len(parts) == 3  # 60 matches in batches of 25
-    ids = source.match_ids()
-    assert {p.name for p in parts} == {f"{ids[i]}.json.gz" for i in (0, 25, 50)}
+    assert len(source.fetched) == 3  # 60 matches in batches of 25
+    assert not Path(str(out) + ".parts").exists()  # F3: parts only resume an interrupted run
     matches, names = mres.load_cache(out)
     assert [m.to_dict() for m in matches] == [m.to_dict() for m in toy]
     assert names == FRIEND_NAMES
@@ -295,27 +554,71 @@ def test_export_asks_for_friends_only(toy, tmp_path, monkeypatch, small_batches)
     assert not asked & set(STRANGER_NAMES)
 
 
-def test_export_rerun_skips_written_parts(toy, tmp_path, monkeypatch, small_batches):
+class _Dies(FakeSource):
+    """Dies on its second batch, leaving one part behind."""
+
+    def fetch(self, ids, friend_ids):
+        if len(self.fetched) == 1:
+            raise _Stop
+        return super().fetch(ids, friend_ids)
+
+
+def _interrupted(monkeypatch, toy, out, friends=FRIEND_NAMES):
+    with pytest.raises(_Stop):
+        _export(monkeypatch, _Dies(toy, friends, FRIEND_NAMES), out)
+    return Path(str(out) + ".parts")
+
+
+def test_a_finished_export_is_refetched_in_full_when_the_data_changed_and_the_ids_did_not(
+        toy, tmp_path, monkeypatch, small_batches):
+    """F3: the stored parts used to be reused whenever the match ids matched, freezing is_friend, Impact, ..."""
+    import copy
     out = tmp_path / "cache.json.gz"
-    first = FakeSource(toy, FRIEND_NAMES, FRIEND_NAMES)
-    assert _export(monkeypatch, first, out) == 0
-    before = out.read_bytes()
-    second = FakeSource(toy, FRIEND_NAMES, FRIEND_NAMES)
+    assert _export(monkeypatch, FakeSource(toy, FRIEND_NAMES, FRIEND_NAMES), out) == 0
+    changed = copy.deepcopy(toy)
+    changed[0].rounds[0].impact[next(iter(changed[0].rounds[0].impact))] = (123.0, 4.0)
+    second = FakeSource(changed, FRIEND_NAMES, FRIEND_NAMES)
     assert _export(monkeypatch, second, out) == 0
-    assert second.fetched == []
-    assert out.read_bytes() == before
+    assert len(second.fetched) == 3  # every batch, none skipped
+    matches, _ = mres.load_cache(out)
+    assert [m.to_dict() for m in matches] == [m.to_dict() for m in changed]
 
 
 def test_export_refetches_a_batch_whose_ids_changed(toy, tmp_path, monkeypatch, small_batches):
     out = tmp_path / "cache.json.gz"
-    assert _export(monkeypatch, FakeSource(toy[:50], FRIEND_NAMES, FRIEND_NAMES), out) == 0
-    # ten more matches arrive: the last batch (first id unchanged) now holds different ids
+    parts = _interrupted(monkeypatch, toy[:50], out)  # batch 1 of 2 written, then death
+    assert len(list(parts.glob("*.json.gz"))) == 1
+    # ten more matches arrive before the resume: batch 2's first id is unchanged, and batch 1 still matches
     second = FakeSource(toy[:60], FRIEND_NAMES, FRIEND_NAMES)
     assert _export(monkeypatch, second, out) == 0
     ids = second.match_ids()
-    assert second.fetched == [ids[50:60]]
+    assert second.fetched == [ids[25:50], ids[50:60]]  # batch 2 was never written, batch 3 is new
     matches, _ = mres.load_cache(out)
     assert [m.match_id for m in matches] == ids
+
+
+def test_a_resumed_export_refetches_a_part_written_for_another_friend_set(toy, tmp_path, monkeypatch,
+                                                                         small_batches):
+    """F3: a part carries the friend ids it was cut with; a resume with a different friend list refetches it."""
+    out = tmp_path / "cache.json.gz"
+    parts = _interrupted(monkeypatch, toy, out, friends={1: "a", 2: "b"})
+    stored = mres._read_part(next(parts.glob("*.json.gz")))
+    assert stored["friends"] == [1, 2]
+    resumed = FakeSource(toy, FRIEND_NAMES, FRIEND_NAMES)  # five friends now
+    assert _export(monkeypatch, resumed, out) == 0
+    assert len(resumed.fetched) == 3  # the stale part was not trusted
+    matches, _ = mres.load_cache(out)
+    assert [m.to_dict() for m in matches] == [m.to_dict() for m in toy]
+    flagged = {pid for m in matches for pid, f in m.is_friend.items() if f}
+    assert flagged == set(FRIEND_NAMES)
+
+
+def test_a_resumed_export_reuses_parts_cut_with_the_same_friends(toy, tmp_path, monkeypatch, small_batches):
+    out = tmp_path / "cache.json.gz"
+    _interrupted(monkeypatch, toy, out)
+    resumed = FakeSource(toy, FRIEND_NAMES, FRIEND_NAMES)
+    assert _export(monkeypatch, resumed, out) == 0
+    assert len(resumed.fetched) == 2  # the first batch is kept
 
 
 def test_export_resumes_after_an_interrupted_run(toy, tmp_path, monkeypatch, small_batches):

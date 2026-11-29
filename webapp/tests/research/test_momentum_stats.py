@@ -146,11 +146,30 @@ def test_summarise_p_value_and_floor():
     assert s["p"] == pytest.approx(0.5)
     assert s["est"] == 1.25 and s["var"] == pytest.approx(np.var([-1, 1, 2, 3], ddof=1))
     flat = ms.summarise(1.0, list(np.linspace(0.1, 5.0, 50)))
-    assert flat["p"] == 0 and flat["p_label"] == "< 0.02"
+    # F12: p is 2 x the share, so with no draw crossing 0 the smallest supported value is 2/draws, not 1/draws
+    assert flat["p"] == 0 and flat["p_label"] == "< 0.04"
+    assert flat["n_dropped"] == 0
     neg = ms.summarise(-1.0, [-3, -2, -1, 1])
     assert neg["p"] == pytest.approx(0.5)
     nan = ms.summarise(1.0, [float("nan")] * 3)
-    assert np.isnan(nan["p"]) and nan["n_draws"] == 0
+    assert np.isnan(nan["p"]) and nan["n_draws"] == 0 and nan["n_dropped"] == 3
+
+
+def test_summarise_counts_dropped_draws():
+    s = ms.summarise(1.0, [float("nan"), 0.5, 2.0, float("nan"), 3.0])
+    assert s["n_draws"] == 3 and s["n_dropped"] == 2
+
+
+def test_floored_keeps_the_raw_figure_and_nothing_else():
+    f = ms.floored(1.5)
+    assert f["est"] == 1.5 and f["below_floor"] is True
+    for key in ("lo", "hi", "p", "var"):
+        assert np.isnan(f[key]), key
+    assert f["p_label"] == "n/a" and f["n_draws"] == 0 and f["n_dropped"] == 0
+
+
+def test_row_floor_is_twenty_and_the_per_friend_floor_is_the_same_constant():
+    assert ms.MIN_MATCHES == 20 and ms.PER_FRIEND_MIN_MATCHES == ms.MIN_MATCHES
 
 
 def test_combined_scores_are_mean_of_three_z_scores():
@@ -286,13 +305,31 @@ def test_counts_are_reported_for_friends_only():
     stats = stats_of(ds)
     out = ms.within_effect(stats)
     assert set(out) == {"friend"}
-    assert set(out["friend"]) == {"coef", "n_events", "n_window", "n_comparison", "n_duels", "n_matches"}
+    assert set(out["friend"]) == {"coef", "n_events", "n_window", "n_comparison", "n_duels", "n_matches",
+                                  "n_obs_rounds"}
     window, comparison = sets(ds)
     friend_mps = [mp for mp, rows in window.items() if rows[0].is_friend]
     assert out["friend"]["n_window"] == sum(len(window[mp]) for mp in friend_mps)
     assert out["friend"]["n_duels"] == sum(len(r.duels) for mp in friend_mps for r in window[mp])
     assert out["friend"]["n_events"] == sum(1 for mp, _ in ds.events["multikill"] if mp in friend_mps)
     assert out["friend"]["n_matches"] == N_MATCHES
+
+
+def test_matches_and_rounds_count_only_those_with_an_observation():
+    """F9 / D11: for a measure with no value in some window rounds (measure a: no duel), the matches and rounds
+    of a figure are the ones that hold an observation."""
+    ds = data("planted")
+    window, comparison = sets(ds)
+    odd_empty = ms.Measure("a", 100.0, lambda row: () if row.match_id % 2 else (0.5, -0.5))
+    stats = ms.match_stats(window, comparison, odd_empty, "friend", True, events=ds.events["multikill"])
+    out = ms.within_effect(stats)["friend"]
+    friend_mps = [mp for mp, rows in window.items() if rows[0].is_friend]
+    even = [mp for mp in friend_mps if window[mp][0].match_id % 2 == 0]
+    assert out["n_window"] == sum(len(window[mp]) for mp in friend_mps)
+    assert out["n_obs_rounds"] == sum(len(window[mp]) for mp in even)
+    assert out["n_obs_rounds"] < out["n_window"]
+    assert out["n_matches"] == len({window[mp][0].match_id for mp in even})
+    assert out["n_matches"] < N_MATCHES
 
 
 def test_bootstrap_returns_draws_and_is_reproducible():
@@ -542,6 +579,36 @@ def test_match_level_has_no_effect_without_a_planted_one():
     boot = ms.match_level_bootstrap(rows, level_of, 2, DRAWS, 4)
     for j, l in enumerate(ms.match_level_levels(rows, level_of, 2)):
         assert covers(ms.summarise(point[l], boot[:, j]), 0.0)
+
+
+def _two_friend_rows(level_a_only=True):
+    """Friend 1 plays only at level 2, friend 2 only at the reference level 1: no friend has both."""
+    rows, levels = [], {}
+    for i in range(6):
+        rows.append((FIRST + i, 1, True, 10.0 + i))
+        levels[(1, FIRST + i)] = 2
+        rows.append((FIRST + i, 2, True, 2.0 + i))
+        levels[(2, FIRST + i)] = 1
+    return rows, (lambda p, m: levels.get((p, m)))
+
+
+def test_match_level_counts_say_how_many_friends_hold_both_levels():
+    rows, level_of = _two_friend_rows()
+    counts = ms.match_level_counts(rows, level_of, 1)
+    assert counts[2]["n_matches"] == 6 and counts[2]["ref_matches"] == 6
+    assert counts[2]["n_both"] == 0
+    # friend 2 also plays level 2 in two matches: now one friend holds both
+    rows2 = rows + [(FIRST + 20, 2, True, 5.0), (FIRST + 21, 2, True, 6.0)]
+    lv = {(FIRST + 20, 2): 2, (FIRST + 21, 2): 2}
+    both = ms.match_level_counts(rows2, lambda p, m: lv.get((m, p)) or level_of(p, m), 1)
+    assert both[2]["n_both"] == 1 and both[2]["n_matches"] == 8
+
+
+def test_match_level_counts_leave_strangers_out_of_every_count():
+    rows, level_of = _two_friend_rows()
+    rows.append((FIRST, 99, False, 1.0))
+    counts = ms.match_level_counts(rows, lambda p, m: 2 if p == 99 else level_of(p, m), 1)
+    assert counts[2]["n_players"] == 1 and counts[2]["n_both"] == 0
 
 
 def test_drop_overlap_removes_outcome_rows_from_the_comparison():
