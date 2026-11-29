@@ -433,6 +433,11 @@ about = "Offline clutch research: situation windows, measures, statistics, priva
 tests = ["tests/research/test_clutch_*.py"]
 guards = ["scripts/clutch_*.py"]
 
+[execute-research]
+about = "Offline execute-timing research: take detection, measures, statistics, the check page and the cache-only CLI."
+tests = ["tests/research/test_execute_*.py"]
+guards = ["scripts/execute_*.py", "scripts/execute_page.js"]
+
 [test-harness]
 about = "The test machinery: lane selection and required prerequisites, the Postgres guard, the architecture and golden checks, this catalog."
 tests = [
