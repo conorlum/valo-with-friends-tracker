@@ -15,7 +15,8 @@ takes.jsonl, fakes.jsonl, misses.jsonl, coverage.json, cards.jsonl, report.md, t
 score prints, per kind of card, how often the answers file marked it right.
 
 seed-sites tags the entrance chokes of every map in the cache: for each site, the chokes an attacker last stood in
-just before first reaching it (at least 10% of arrivals). It prints what it sets and writes only the `site` field of
+just before first reaching it (at least 10% of arrivals). Only untagged, not deleted chokes of source "auto" are
+tagged: a hand choke is never touched, so a tag the owner removed stays removed. It prints what it sets and writes only the `site` field of
 the chokes files in --chokes-dir (default the repo's app/static/data/control), and only when every map's asset_hash
 is unchanged by the edit. With --dry-run it writes nothing. Without --dry-run it refuses to write (exit 1) when any
 replay or round failed, or when --limit or --uuids narrowed the run: a set site is never changed by a later run, so

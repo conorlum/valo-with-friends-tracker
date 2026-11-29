@@ -51,18 +51,62 @@ def test_flash_ignores_non_blind_casts():
     assert em.smoke_timing(take(), [ult]) == []
 
 
-def smoke(on=None, landed=5.0):
+def smoke(on=None, landed=5.0, ability_id="Omen/Dark Cover", seen_end=None):
     signals = {"landed": landed}
     if on is not None:
         signals["on"] = on
-    return {"t": 4.0, "side": "attack", "kind": "smoke", "kinds": ["smoke"], "area": "A", "signals": signals}
+    if seen_end is not None:
+        signals["seen_end"] = seen_end
+    row = {"t": 4.0, "side": "attack", "kind": "smoke", "kinds": ["smoke"], "area": "A", "signals": signals}
+    if ability_id is not None:
+        # the public site's casts carry agent + ability, not ability_id
+        row["agent"], row["ability"] = ability_id.split("/", 1)
+    return row
 
 
-def test_smoke_timing():
-    row = em.smoke_timing(take(8.0, 25.0), [smoke([[5, 20]])])[0]
+def test_smoke_timing_viper_uses_last_on_end():
+    row = em.smoke_timing(take(8.0, 25.0), [smoke([[5, 20]], ability_id="Viper/Poison Cloud")])[0]
     assert row == {"lead": 3.0, "faded": True}
-    assert em.smoke_timing(take(8.0, 25.0), [smoke([[5, 30]])])[0]["faded"] is False
+    assert em.smoke_timing(take(8.0, 25.0), [smoke([[5, 30]], ability_id="Viper/Toxic Screen")])[0]["faded"] is False
+
+
+def test_smoke_timing_viper_without_on_span_is_none():
+    row = em.smoke_timing(take(8.0, 25.0), [smoke(ability_id="Viper/Poison Cloud", landed=6.0)])[0]
+    assert row == {"lead": 2.0, "faded": None}
+
+
+def test_smoke_timing_fixed_duration_smoke_fades_by_table_duration():
+    # Omen Dark Cover lasts 15 s: landed 5 -> ends 20, before a take ending at 25 and after one ending at 18,
+    # whatever seen_end says (no `on` span is recorded for it)
+    assert em.smoke_timing(take(8.0, 25.0), [smoke(seen_end=19.0)])[0]["faded"] is True
+    assert em.smoke_timing(take(8.0, 18.0), [smoke(seen_end=19.0)])[0]["faded"] is False
     assert em.smoke_timing(take(8.0, 25.0), [smoke(landed=6.0)])[0]["lead"] == 2.0
+
+
+def test_smoke_timing_start_is_the_cast_time_without_landing():
+    row = smoke()
+    del row["signals"]["landed"]
+    assert em.smoke_timing(take(8.0, 18.5), [row])[0]["faded"] is False    # t 4 + 15 = 19 >= 18.5
+    assert em.smoke_timing(take(8.0, 19.5), [row])[0]["faded"] is True
+
+
+def test_smoke_timing_astra_nebula_cut_at_seen_end():
+    # 14.25 s from landing 5 = 19.25; pulled back at 12 it ends sooner
+    assert em.smoke_timing(take(8.0, 15.0), [smoke(ability_id="Astra/Nebula", seen_end=12.0)])[0]["faded"] is True
+    assert em.smoke_timing(take(8.0, 15.0), [smoke(ability_id="Astra/Nebula")])[0]["faded"] is False
+    # a seen_end after the table end does not extend it
+    assert em.smoke_timing(take(8.0, 20.0), [smoke(ability_id="Astra/Nebula", seen_end=30.0)])[0]["faded"] is True
+
+
+def test_smoke_timing_ability_id_cast_is_matched_too():
+    row = smoke(seen_end=19.0)
+    row["ability_id"] = f"{row.pop('agent')}/{row.pop('ability')}"
+    assert em.smoke_timing(take(8.0, 25.0), [row])[0]["faded"] is True
+
+
+def test_smoke_timing_unknown_ability_is_none():
+    assert em.smoke_timing(take(8.0, 25.0), [smoke(ability_id="Nobody/Nothing")])[0]["faded"] is None
+    assert em.smoke_timing(take(8.0, 25.0), [smoke(ability_id=None)])[0]["faded"] is None
 
 
 def test_spread():

@@ -134,8 +134,10 @@ def entries(track, alive, t_decided, regions, entrances_by_site) -> dict[str, di
 
 def takes(entries_by_slot, t_plant, plant_site, deaths, t_decided) -> list[dict]:
     """R5: per site, the first run of entries each at most TAKE_GAP_S after the one before, from its first entry
-    that has such a follower. Ends at the plant on that site, the last attacker's death, or `t_decided`. A site
-    planted at or before that first entry has no take (the round is a miss there, not a later take).
+    that has such a follower. Ends at the plant on that site, the last attacker's death, or `t_decided`, and the run
+    is built only from entries at or before that end (so at least two attackers entered by then; later arrivals are
+    not entrants). A run starting at or after the plant on either site is no take (the round is a miss, not a later
+    take).
 
     "Wiped" needs every attacker of the round dead, and attackers are known only from the keys of
     `entries_by_slot` and `deaths`: the caller must give every attacker of the round a key in `entries_by_slot`
@@ -147,7 +149,14 @@ def takes(entries_by_slot, t_plant, plant_site, deaths, t_decided) -> list[dict]
             by_site[site].append((e["t"], slot, e["via"]))
     out = []
     for site in sorted(by_site):
-        rows = sorted(by_site[site], key=lambda r: (r[0], r[1]))
+        end, reason = t_decided, "decided"
+        if attackers and all(s in deaths for s in attackers) and max(deaths.values()) < end:
+            end, reason = max(deaths.values()), "wiped"
+        if t_plant is not None and plant_site == site and t_plant <= end:
+            end, reason = t_plant, "plant"
+        # only entries at or before the take's end count: an attacker arriving after the plant, the wipe or the
+        # decision is not part of the take, and two of the rest are needed (D3)
+        rows = sorted((r for r in by_site[site] if r[0] <= end), key=lambda r: (r[0], r[1]))
         start = next((i for i in range(len(rows) - 1) if rows[i + 1][0] - rows[i][0] <= TAKE_GAP_S), None)
         if start is None:
             continue
@@ -156,13 +165,8 @@ def takes(entries_by_slot, t_plant, plant_site, deaths, t_decided) -> list[dict]
             if row[0] - run[-1][0] > TAKE_GAP_S:
                 break
             run.append(row)
-        if t_plant is not None and plant_site == site and t_plant <= run[0][0]:
-            continue   # planted before the run began: attackers walking in after the plant are not a take
-        end, reason = t_decided, "decided"
-        if attackers and all(s in deaths for s in attackers) and max(deaths.values()) < end:
-            end, reason = max(deaths.values()), "wiped"
-        if t_plant is not None and plant_site == site and t_plant <= end:
-            end, reason = t_plant, "plant"
+        if t_plant is not None and t_plant <= run[0][0]:
+            continue   # the spike was already down (either site) when the run began: not a take (D4)
         out.append({"site": site, "start": run[0][0], "end": end, "end_reason": reason,
                     "entrants": [{"slot": s, "t": t, "via": via} for t, s, via in run]})
     return out
@@ -240,7 +244,8 @@ def last_choke_before(track, t_arrival, choke_cells, alive=None) -> int | None:
 
 
 def seed_sites(arrivals, chokes_by_map) -> dict[str, dict[int, str]]:
-    """R3: map -> choke id -> site, for untagged chokes (not deleted) that were the last choke in at least
+    """R3: map -> choke id -> site, for untagged chokes (not deleted, source "auto": a hand choke is never set a
+    site, even one the owner left untagged on purpose) that were the last choke in at least
     SEED_SHARE of a site's first arrivals (those crossing no choke count in the total). A choke qualifying for
     two sites goes to the one with more arrivals through that choke (equal: the alphabetically first site).
     Nothing is modified."""
@@ -253,7 +258,7 @@ def seed_sites(arrivals, chokes_by_map) -> dict[str, dict[int, str]]:
             last[key][row["last_choke"]] += 1
     out: dict[str, dict[int, str]] = {}
     for map_name, chokes in chokes_by_map.items():
-        open_ids = {c.id for c in chokes if not c.deleted and c.site is None}
+        open_ids = {c.id for c in chokes if not c.deleted and c.site is None and c.source == "auto"}
         best: dict[int, tuple[int, str]] = {}
         for (m, site), n in total.items():
             if m != map_name:

@@ -161,6 +161,17 @@ def test_summaries_carry_every_measure_median_and_share(tmp_path, monkeypatch):
     assert "Spread 1-3" in text and "Payoff" in text and "Split gap" in text
 
 
+def test_smoke_faded_leaves_out_unknown_ends():
+    assert es._smoke_faded({"smoke": [{"lead": 1.0, "faded": None}]}) is None
+    assert es._smoke_faded({"smoke": [{"lead": 1.0, "faded": None}, {"lead": 1.0, "faded": False}]}) is False
+    assert es._smoke_faded({"smoke": [{"lead": 1.0, "faded": None}, {"lead": 1.0, "faded": True}]}) is True
+    rows = compare_rows()
+    for r in rows:
+        r["smoke"] = [{"lead": 2.0, "faded": None}]
+    assert es.compare(rows, "smoke_faded", "friends")["n"] == 0
+    assert es.summaries(rows)[0]["smoke_faded_share"] is None
+
+
 def test_no_win_model_text_comes_before_entrances(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
     rows = compare_rows()

@@ -165,11 +165,52 @@ def test_no_take_when_the_site_was_planted_before_the_run_began():
     assert ed.takes(by, 15, "A", {}, 100) == []                      # planted as the run began: not a take either
     miss = ed.misses("A", ed.takes(by, 9, "A", {}, 100), by)
     assert miss["site"] == "A" and set(miss["entries"]) == {1, 2, 3}
-    (before,) = ed.takes(by, 15.5, "A", {}, 100)                     # a run that began before the plant is unchanged
-    assert before["start"] == 15 and (before["end"], before["end_reason"]) == (15.5, "plant")
+    (before,) = ed.takes(by, 17, "A", {}, 100)                       # entries up to the plant stay in the take
+    assert before["start"] == 15 and (before["end"], before["end_reason"]) == (17, "plant")
+    assert [e["slot"] for e in before["entrants"]] == [2, 3]
     other = {1: {"A": ent(5), "B": ent(20)}, 2: {"A": ent(15), "B": ent(21)}, 3: {"A": ent(16)}}
-    (b,) = ed.takes(other, 9, "A", {}, 100)                          # another site's take is unchanged
-    assert b["site"] == "B" and b["start"] == 20 and b["end_reason"] == "decided"
+    assert ed.takes(other, 9, "A", {}, 100) == []                    # planted on A at 9: a run starting after it is out
+
+
+def test_run_is_cut_at_the_takes_end_the_plant():
+    # one attacker in at 10, plants at 12, a teammate in at 16: one entrant by the end, so not a take (a miss)
+    by = {1: {"A": ent(10)}, 2: {"A": ent(16)}}
+    assert ed.takes(by, 12, "A", {}, 100) == []
+    assert ed.misses("A", [], by)["site"] == "A"
+    # three entrants, the third after the plant: two entrants, and a split that only the late one made is gone
+    by = {1: {"A": ent(10, 1)}, 2: {"A": ent(11, 1)}, 3: {"A": ent(16, 2)}}
+    (take,) = ed.takes(by, 12, "A", {}, 100)
+    assert [e["slot"] for e in take["entrants"]] == [1, 2] and take["end"] == 12
+    assert ed.classify(take, [])["split"] is False and ed.classify(take, [])["split_gap"] is None
+    assert em_spread(take) == {"first_to_second": 1.0, "first_to_third": None}
+    # an entry at exactly the end counts
+    by = {1: {"A": ent(10)}, 2: {"A": ent(12)}}
+    (take,) = ed.takes(by, 12, "A", {}, 100)
+    assert len(take["entrants"]) == 2
+
+
+def em_spread(take):
+    import execute_measures as em
+    return em.spread(take)
+
+
+def test_run_is_cut_at_the_wipe_and_at_the_decision():
+    by = {1: {"A": ent(10)}, 2: {"A": ent(14)}, 3: {"A": ent(21)}}
+    (take,) = ed.takes(by, None, None, {1: 16, 2: 17}, 100)              # 3 never dies: not wiped, run whole
+    assert len(take["entrants"]) == 3
+    by = {1: {"A": ent(10)}, 2: {"A": ent(14)}, 3: {"A": ent(21)}}
+    (take,) = ed.takes(by, None, None, {1: 16, 2: 17, 3: 17.5}, 100)     # wiped at 17.5: nothing after it
+    assert (take["end"], take["end_reason"]) == (17.5, "wiped") and len(take["entrants"]) == 2
+    (take,) = ed.takes(by, None, None, {}, 15)                           # decided at 15
+    assert take["end"] == 15 and [e["slot"] for e in take["entrants"]] == [1, 2]
+
+
+def test_no_take_when_the_spike_is_down_on_the_other_site():
+    by = {1: {"B": ent(20)}, 2: {"B": ent(22)}, 3: {"B": ent(23)}}
+    assert ed.takes(by, 10, "A", {}, 100) == []                           # planted on A at 10, run starts at 20
+    assert ed.takes(by, 20, "A", {}, 100) == []                           # planted as it began, on the other site
+    (take,) = ed.takes(by, 21, "A", {}, 100)                              # planted after it began: still a take
+    assert take["site"] == "B" and take["end_reason"] == "decided" and len(take["entrants"]) == 3
 
 
 def test_take_end_plant_and_wiped():
@@ -273,6 +314,15 @@ def test_seed_threshold_and_tagged_untouched():
     rows = arrivals("A", {7: 30, 9: 8, 11: 20, 13: 20}, 100)
     assert ed.seed_sites(rows, chokes) == {"M": {7: "A"}}
     assert chokes["M"][2].site == "B" and chokes["M"][0].site is None
+
+
+def test_seed_never_retags_a_hand_choke_with_no_site():
+    # the owner removed a wrong tag by hand (site None, source "hand"): seeding must leave it alone
+    chokes = {"M": [Choke(7, "a", [1], source="hand"), Choke(9, "b", [2], source="auto"),
+                    Choke(11, "c", [3], source="hand", site="B")]}
+    rows = arrivals("A", {7: 40, 9: 40, 11: 10}, 100)
+    assert ed.seed_sites(rows, chokes) == {"M": {9: "A"}}
+    assert ed.seed_sites(arrivals("A", {7: 40}, 100), chokes) == {}
 
 
 def test_seed_two_site_tie_goes_to_busier_site():

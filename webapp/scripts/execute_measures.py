@@ -5,9 +5,11 @@ research does.
 """
 from __future__ import annotations
 
+import functools
 import json
 from pathlib import Path
 
+from app.critutil import abilities
 from app.services import util_model
 
 from execute_detect import UTIL_PRE_S, _landed
@@ -35,16 +37,47 @@ def flash_leads(take, util, defenders=()) -> list[dict]:
     return out
 
 
+@functools.lru_cache(maxsize=None)
+def _entries_by_key() -> dict:
+    """abilities.json entries by "<agent>/<ability>", the `ability_id` a stored cast carries (as util_values keys them)."""
+    return {f"{e['agent']}/{e['ability']}": e for e in abilities.load()}
+
+
+def _smoke_end(cast, on):
+    """When a smoke stops (replay seconds), or None when it cannot be told. A smoke lasts a fixed time (owner's
+    ruling), so start + the table's `duration_s` gives its end; Viper (rule "on_spans") is the one who ends hers by
+    hand, so hers is the last `signals.on` end (none stored: it was never up, None); Astra's Nebula can be pulled
+    back, so it is also cut at `signals.seen_end` when that is sooner. start = `signals.landed`, else the cast's t."""
+    # the public site's casts carry `agent` and `ability`; a stored one may carry `ability_id` (as brief.py does)
+    entry = _entries_by_key().get(cast.get("ability_id") or f"{cast.get('agent')}/{cast.get('ability')}")
+    if entry is None:
+        return None
+    if entry.get("rule") == "on_spans":
+        if not on:
+            return None
+        return float("inf") if any(b is None for _, b in on) else max(b for _, b in on)   # open span: up to the end
+    duration = entry.get("duration_s")
+    if duration is None:
+        return None
+    end = _landed(cast) + duration
+    seen = _first_signal(cast, "seen_end")
+    if entry.get("agent") == "Astra" and entry.get("ability") == "Nebula" and seen is not None:
+        end = min(end, seen)
+    return end
+
+
 def smoke_timing(take, util) -> list[dict]:
-    """R9: per take smoke, lead = take start - first `signals.on` start (else landing); faded = last on-end < take end."""
+    """R9: per take smoke, lead = take start - first `signals.on` start (else landing); faded = the smoke's end is
+    before the take's end, or None when its end cannot be told (rule in `_smoke_end`: fixed duration from the table,
+    Viper's last on-end, Astra's Nebula cut at seen_end; no table entry or duration: None)."""
     out = []
     for cast in util:
         if cast.get("kind") != "smoke":
             continue
         on = sorted(_first_signal(cast, "on") or (), key=lambda r: r[0])
         when = on[0][0] if on else _landed(cast)
-        faded = bool(on) and max(b for _, b in on) < take["end"]
-        out.append({"lead": round(take["start"] - when, 3), "faded": faded})
+        end = _smoke_end(cast, on)
+        out.append({"lead": round(take["start"] - when, 3), "faded": None if end is None else end < take["end"]})
     return out
 
 

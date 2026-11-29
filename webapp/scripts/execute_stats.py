@@ -17,7 +17,10 @@ none written except `p_plant_state`, which `expected_plant` adds):
                 row of each measure's comparison (mean dp per half, difference, same bootstrap interval)
   kills, deaths attackers' kills and deaths over the take (`outcome`); medians in the summaries, columns in the CSV
   flash_leads   `execute_measures.flash_leads` rows: {"lead", "pop_known", "blinded"}
-  smoke         `execute_measures.smoke_timing` rows: {"lead", "faded"}
+  smoke         `execute_measures.smoke_timing` rows: {"lead", "faded"}. faded: the smoke ended before the take did;
+                a smoke lasts its table duration from landing (Viper: her last `on` end; Astra's Nebula: cut at
+                seen_end); None when its end cannot be told, and such smokes are left out of the smoke_faded measure
+                and share (a take with no smoke of known end has no value)
   spread        `execute_measures.spread` dict: {"first_to_second", "first_to_third"}
   util_count    number of take util casts (`execute_detect.take_util`)
   dry, split, split_gap   `execute_detect.classify`
@@ -104,8 +107,8 @@ def _smoke_lead(r):
 
 
 def _smoke_faded(r):
-    smokes = r.get("smoke") or ()
-    return any(s["faded"] for s in smokes) if smokes else None
+    smokes = [s["faded"] for s in r.get("smoke") or () if s.get("faded") is not None]
+    return any(smokes) if smokes else None
 
 
 def _measure(name, kind, source):
