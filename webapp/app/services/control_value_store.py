@@ -36,6 +36,7 @@ from app.replays import db as replay_db
 from app.replays import format as fmt
 from app.replays import layouts
 from app.replays import link
+from app.scoring.plant_window import effective_plant_time
 from app.services import circle, replay_control, replay_view, state_replay, util_model
 
 logger = logging.getLogger(__name__)
@@ -116,7 +117,7 @@ class _Facts:
     replay_id: int
     match_id: int
     offset: float
-    rounds: dict = field(default_factory=dict)       # n -> (outcome, plant_time)
+    rounds: dict = field(default_factory=dict)       # n -> (outcome, effective plant time: None for no/phantom plant)
     teams: dict = field(default_factory=dict)        # "team-1" | "team-2" -> sorted player ids
     slot_team: dict = field(default_factory=dict)    # slot -> "team-1" | "team-2"
 
@@ -140,11 +141,13 @@ def _facts(db, replays) -> dict:
     for rid, by_team in teams.items():
         out[rid].teams = {team: sorted(ids) for team, ids in by_team.items()}
     for ids in _chunks(by_match):
-        query = select(Round.match_id, Round.round_number, Round.outcome, Round.plant_time).where(
+        query = select(Round.match_id, Round.round_number, Round.outcome, Round.planted, Round.plant_time).where(
             Round.match_id.in_(ids))
-        for match_id, n, outcome, plant_time in db.execute(query):
-            for rid in by_match[match_id]:
-                out[rid].rounds[n] = (outcome, plant_time)
+        for row in db.execute(query):
+            # The plant is the repo's effective one (R2 ruling 3): a phantom plant (planted, then a Time Win) and a
+            # plant time without the planted flag are no plant, here and in everything that reads it.
+            for rid in by_match[row.match_id]:
+                out[rid].rounds[row.round_number] = (row.outcome, effective_plant_time(row))
     return out
 
 
@@ -454,15 +457,91 @@ def asset_keys(db) -> list:
     return sorted(k for k in found if k is not None)
 
 
+def _layout_replays(db, asset_key) -> dict:
+    """{replay id: Replay} of the linked replays on this layout."""
+    query = _linked_replays(db).options(defer(Replay.kill_impact), defer(Replay.kill_map)).where(
+        Replay.map_name == layouts.map_of(asset_key))
+    layout_cache: dict = {}
+    return {r.id: r for r in db.scalars(query)
+            if _layout_state(layout_cache, r.map_name, r.game_branch) == asset_key}
+
+
+def incomplete_replays(db, asset_key) -> list:
+    """Ids of the layout's linked replays with work outstanding (R2 ruling 2): a layout is not rebuilt, and its
+    stored build reads as updating, until this is empty. A replay is outstanding when it has
+    - an ok control row that is stale against the current geometry / revision fingerprint (or an older data
+      version), or a round with no control row yet while the replay has others (control is working through it);
+    - or an ok, current control row whose record is missing, made under other rules, or stale.
+    A failed control row and a failed record never hold a layout back (they would not change by waiting), nor does
+    a replay with no control row at all (control never processed it: waiting would be forever), nor a round whose
+    current fingerprint cannot be worked out (layout or geometry not ready; every round of the layout is then out)."""
+    replays = _layout_replays(db, asset_key)
+    if not replays:
+        return []
+    ids = sorted(replays)
+    numbers: dict = {}
+    control: dict = {}
+    stored: dict = {}
+    for chunk in _chunks(ids):
+        for rid, n in db.execute(select(ReplayRound.replay_id, ReplayRound.round_number).where(
+                ReplayRound.replay_id.in_(chunk))):
+            numbers.setdefault(rid, []).append(n)
+        for rid, n, status, fp, version in db.execute(select(
+                ReplayRoundControl.replay_id, ReplayRoundControl.round_number, ReplayRoundControl.status,
+                ReplayRoundControl.fingerprint, ReplayRoundControl.data_version).where(
+                ReplayRoundControl.replay_id.in_(chunk))):
+            control.setdefault(rid, {})[n] = (status, fp, version)
+        for rid, n, status, fp, rules, control_fp in db.execute(select(
+                ReplayRoundControlValue.replay_id, ReplayRoundControlValue.round_number,
+                ReplayRoundControlValue.status, ReplayRoundControlValue.fingerprint,
+                ReplayRoundControlValue.rules_version, ReplayRoundControlValue.control_fingerprint).where(
+                ReplayRoundControlValue.replay_id.in_(chunk))):
+            stored[(rid, n)] = (status, fp, rules, control_fp)
+    if not control:
+        return []
+    context = replay_control.resolve_current_geometry(db, asset_key)
+    facts = _facts(db, [replays[i] for i in ids])
+    ahash = areas_hash(asset_key)
+    out = []
+    for rid in ids:
+        rows = control.get(rid)
+        if not rows:
+            continue
+        groups = None
+        for n in sorted(numbers.get(rid, [])):
+            row = rows.get(n)
+            if row is None:
+                out.append(rid)                 # no control row yet for a round that will get one
+                break
+            status, fp, version = row
+            if status != "ok":
+                continue
+            if groups is None:
+                groups = replay_control.side_groups(db, replays[rid])
+            current = replay_control.round_fingerprint(replays[rid], groups, n, context=context)
+            if current is None:
+                continue
+            if fp != current or version != cf.DATA_VERSION:
+                out.append(rid)
+                break
+            have = stored.get((rid, n))
+            if have is None:
+                out.append(rid)
+                break
+            r_status, r_fp, rules, control_fp = have
+            if r_status == "failed":
+                continue
+            if rules != record.RULES_VERSION or control_fp != fp or r_fp != _expected(facts[rid], n, fp, ahash):
+                out.append(rid)
+                break
+    return out
+
+
 def current_rounds(db, asset_key, *, with_data: bool) -> list:
     """[(ReplayRoundControlValue row, Replay)] of every ok record on this layout whose fingerprint is current and
     whose control row is current (replay_control freshness), by replay then round. With `with_data` False the rows
     carry keys, fingerprints and computed_at only."""
-    query = _linked_replays(db).options(defer(Replay.kill_impact), defer(Replay.kill_map)).where(
-        Replay.map_name == layouts.map_of(asset_key))
-    layout_cache: dict = {}
-    replays = {r.id: r for r in db.scalars(query)
-               if _layout_state(layout_cache, r.map_name, r.game_branch) == asset_key}
+    replays = _layout_replays(db, asset_key)
     if not replays:
         return []
     rows = []
@@ -526,6 +605,8 @@ def rebuild_due(db, asset_key, quiet_s: float = 120) -> bool:
         return False
     if _stored_key(db, asset_key) == corpus_key(rows, model):
         return False
+    if incomplete_replays(db, asset_key):
+        return False            # the layout is still being recomputed: the stored build stays (R2 ruling 2)
     newest = max(_aware(row.computed_at) for row, _ in rows)
     return (datetime.now(timezone.utc) - newest).total_seconds() >= quiet_s
 
@@ -545,6 +626,8 @@ def rebuild(session_factory, asset_key) -> str:
         model = util_model.load(db)
         if model is None:
             return "skipped:no model"
+        if incomplete_replays(db, asset_key):
+            return "skipped:incomplete"
         rows = current_rounds(db, asset_key, with_data=True)
         if not rows:
             return "skipped:no records"
@@ -587,6 +670,10 @@ def _current(db, asset_key):
         return hit[1], hit[2]
     rows = current_rounds(db, asset_key, with_data=False)
     key = corpus_key(rows, util_model.load(db))
+    if _stored_key(db, asset_key) == key and incomplete_replays(db, asset_key):
+        # The keys agree only because the stale rounds dropped out: while the layout is held, the stored build is
+        # not current, whatever the key says (R2 ruling 2).
+        key += "|incomplete"
     ids = [(replay.id, row.round_number) for row, replay in rows]
     with _lock:
         _key_memo[asset_key] = (now, key, ids)

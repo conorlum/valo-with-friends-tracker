@@ -211,8 +211,10 @@ def cmd_status(db, args) -> int:
         build_key = store._stored_key(db, key)
         current = store.corpus_key(rows, model) if rows and model else None
         state = "no build" if build_key is None else ("current" if build_key == current else "stale")
+        held = store.incomplete_replays(db, key)
         print(f"{key:16s} records current {len(rows)} missing {max(0, total - len(rows) - failed)} failed {failed} "
-              f"of {total} control rows; build {state} (stored {str(build_key)[:10]} corpus {str(current)[:10]})")
+              f"of {total} control rows; build {state} (stored {str(build_key)[:10]} corpus {str(current)[:10]})"
+              + (f"; held back: {len(held)} replays not complete yet" if held else ""))
     return 0
 
 

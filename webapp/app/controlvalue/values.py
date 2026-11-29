@@ -290,35 +290,42 @@ def _map_check(per_match, n_windows, n_areas) -> dict:
 # ---- contests -------------------------------------------------------------
 
 def _contests(counted, model, side) -> dict:
+    """Per area: how many contests there were and how many this side won, and the adjusted figure over the contests
+    it won (the round result minus the stored estimator at the win time). The figure follows the area rules (R9,
+    R12): it shows only when the won contests cover at least MIN_ROUNDS distinct rounds from at least MIN_MATCHES
+    matches (distinct rounds, not contests: one round can hold several), else it is stored as None with the label
+    "no_data". `n_rounds` and `matches` are always the won contests' own."""
     stats: dict = {}
-    for r in counted:
+    for rid, r in enumerate(counted):
         rec = r.record
         won_round = 1.0 if rec["winner"] == side else 0.0
         for name, rows in rec["contests"].items():
-            s = stats.setdefault(name, {"n": 0, "won": 0, "unresolved": 0, "rw": {}, "adj": {}})
+            s = stats.setdefault(name, {"n": 0, "won": 0, "unresolved": 0, "adj": {}, "rounds": set()})
             for t, winner, tw, alive in rows:
                 s["n"] += 1
                 if winner is None:
                     s["unresolved"] += 1
                 elif winner == side:
                     s["won"] += 1
-                    s["rw"].setdefault(r.match_id, []).append(won_round * 100.0)
+                    s["rounds"].add(rid)
                     exp = _expected(model, side, alive, rec["plant"], tw, r.clock_offset) if alive else 0.5
                     s["adj"].setdefault(r.match_id, []).append((won_round - exp) * 100.0)
     out = {}
     for name in sorted(stats):
         s = stats[name]
-        row = {"n": s["n"], "won": s["won"], "unresolved": s["unresolved"],
-               "round_win": None, "adjusted": None, "lo": None, "hi": None}
-        if s["won"]:
+        matches = len(s["adj"])
+        row = {"n": s["n"], "won": s["won"], "unresolved": s["unresolved"], "n_rounds": len(s["rounds"]),
+               "matches": matches, "label": "no_data", "value": None, "lo": None, "hi": None}
+        if len(s["rounds"]) >= MIN_ROUNDS and matches >= MIN_MATCHES:
             mids = sorted(s["adj"], key=_match_key)
             sums = np.array([[sum(s["adj"][m])] for m in mids])
             cnts = np.array([[len(s["adj"][m])] for m in mids], dtype=float)
             lo, hi = cluster_bootstrap_matrix(sums, cnts)
-            row["round_win"] = round(float(np.mean([v for m in mids for v in s["rw"][m]])), 1)
-            row["adjusted"] = round(float(sums.sum() / cnts.sum()), 1)
-            row["lo"] = None if np.isnan(lo[0]) else round(float(lo[0]), 1)
-            row["hi"] = None if np.isnan(hi[0]) else round(float(hi[0]), 1)
+            lo, hi = _num(lo[0]), _num(hi[0])
+            label = label_for(lo, hi)
+            if label != "no_data":
+                row.update(label=label, value=round(float(sums.sum() / cnts.sum()), 1),
+                           lo=round(lo, 1), hi=round(hi, 1))
         out[name] = row
     return out
 

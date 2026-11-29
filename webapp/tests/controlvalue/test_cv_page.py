@@ -45,13 +45,26 @@ AREAS = {
 }
 
 
+def _contest(n, won, n_rounds, matches, label, value=None, lo=None, hi=None):
+    return {"n": n, "won": won, "unresolved": 0, "n_rounds": n_rounds, "matches": matches, "label": label,
+            "value": value, "lo": lo, "hi": hi}
+
+
+CONTESTS = {
+    "X": _contest(15, 12, 12, 4, "value", 5.2, 1.0, 9.0),
+    "Y": _contest(3, 1, 1, 1, "no_data"),
+    "Z": _contest(30, 20, 14, 5, "no_gain", 0.4, -1.0, 1.5),
+    "W": _contest(30, 20, 14, 5, "unclear", 2.0, -2.0, 6.0),
+}
+
+
 def _meta():
     side = {"any": AREAS, "pre:0": AREAS, "post:0": AREAS}
     return {"version": 1, "rounds": 40, "matches": 7, "left_out_uncovered": 3, "left_out_no_winner": 2,
             "walk": WALK, "areas_list": sorted(AREAS),
             "windows": [{"key": "pre:0", "label": "0-5 s", "n_rounds": 30},
                         {"key": "post:0", "label": "Post-plant 0-5 s", "n_rounds": 20}],
-            "areas": {"attack": side, "defense": side}, "contests": {"attack": {}, "defense": {}},
+            "areas": {"attack": side, "defense": side}, "contests": {"attack": CONTESTS, "defense": {}},
             "map_check": {"attack": {"note": "areas do not improve out-of-fold prediction"},
                           "defense": {"note": "areas improve out-of-fold prediction"}}}
 
@@ -143,6 +156,38 @@ def test_labels_are_the_r12_wording_and_values_are_signed(env):
     x = _row(page, "X")
     assert "+8.0" in x and "+3.0 to +13.0" in x and "n=12" in x
     assert "no gain" not in x and "not clear" not in x
+
+
+def _contest_cell(row):
+    return re.findall(r"<td[^>]*>(.*?)</td>", row, flags=re.S)[6].replace("&#39;", "'")
+
+
+def test_contests_column_says_it_is_for_the_whole_round(env):
+    assert "Contests (whole round)" in _map(env)
+
+
+def test_contests_cell_shows_counts_then_points_with_interval_and_its_own_n(env):
+    cell = _contest_cell(_row(_map(env), "X"))
+    assert "won 12 of 15" in cell and "+5.2 pts" in cell and "+1.0 to +9.0" in cell and "n=12 rounds" in cell
+
+
+def test_contests_cell_never_shows_a_bare_figure_without_support(env):
+    cell = _contest_cell(_row(_map(env), "Y"))
+    assert "won 1 of 3" in cell and "data doesn't support this yet" in cell
+    assert "pts" not in cell and not re.search(r"[+-]\d", cell)
+
+
+def test_contests_cell_uses_the_area_wording_for_no_gain_and_unclear(env):
+    assert "no gain for this area" in _contest_cell(_row(_map(env), "Z"))
+    assert "not clear yet" in _contest_cell(_row(_map(env), "W"))
+    assert "pts" not in _contest_cell(_row(_map(env), "Z"))
+
+
+def test_cells_json_rows_carry_the_same_contest_text(env):
+    rows = {r["name"]: r for r in json.loads(router.cells_json(_request(), "Ascent", db=env).body)["rows"]}
+    assert "won 12 of 15" in rows["X"]["contest"] and "n=12 rounds" in rows["X"]["contest"]
+    assert "data doesn't support this yet" in rows["Y"]["contest"] and "pts" not in rows["Y"]["contest"]
+    assert rows["Y"]["contest"] == _contest_cell(_row(_map(env), "Y"))
 
 
 def test_unknown_map_and_window_behaviour(env):

@@ -269,10 +269,70 @@ def test_contest_adjusted_uses_p_side_at_t_won(monkeypatch):
         return 0.25
 
     monkeypatch.setattr(util_model, "p_side", fake)
-    r = make_round(0, "attack", {1}, contests={"A": [[12.0, "attack", 14.0, [4, 3]]]}, plant=30.0, offset=5.0)
-    out = values.build([r], {})
+    rounds = [make_round(m, "attack", {1}, contests={"A": [[12.0, "attack", 14.0, [4, 3]]]}, plant=30.0, offset=5.0)
+              for m in range(3) for _ in range(4)]
+    out = values.build(rounds, {})
     row = out["meta"]["contests"]["attack"]["A"]
-    assert row["n"] == 1 and row["won"] == 1 and row["unresolved"] == 0
-    assert row["adjusted"] == pytest.approx(75.0)
+    assert row["n"] == 12 and row["won"] == 12 and row["unresolved"] == 0
+    assert row["value"] == pytest.approx(75.0)
     assert ("attack", 4, 3, False, 19.0, 35.0) in seen
     assert out["meta"]["contests"]["defense"]["A"]["won"] == 0
+
+
+# ---- R2 ruling 1: the Contests figure follows the area rules (R9, R12) -----------------------------------
+
+def _won_rounds(per_match, contests_per_round=1, winners=None):
+    """One round per entry of `per_match` (rounds per match); each holds `contests_per_round` contests of area A that
+    attack won. `winners`: the round's winner by index (default alternating)."""
+    rounds, k = [], 0
+    for m, count in enumerate(per_match):
+        for _ in range(count):
+            winner = "attack" if (k % 2 == 0 if winners is None else winners[k]) else "defense"
+            rows = [[12.0 + i, "attack", 14.0 + i, [4, 3]] for i in range(contests_per_round)]
+            rounds.append(make_round(m, winner, {1}, contests={"A": rows}))
+            k += 1
+    return rounds
+
+
+def _row(rounds, side="attack"):
+    return values.build(rounds, {})["meta"]["contests"][side]["A"]
+
+
+def test_contest_figure_needs_ten_distinct_rounds_won():
+    row = _row(_won_rounds([3, 3, 3]))
+    assert row["n_rounds"] == 9 and row["matches"] == 3 and row["label"] == "no_data"
+    assert row["value"] is None and row["lo"] is None and row["hi"] is None     # never a bare figure
+
+
+def test_contest_figure_needs_three_matches():
+    row = _row(_won_rounds([5, 5]))
+    assert row["n_rounds"] == 10 and row["matches"] == 2 and row["label"] == "no_data" and row["value"] is None
+
+
+def test_contest_figure_shows_with_ten_rounds_from_three_matches_and_carries_its_interval():
+    row = _row(_won_rounds([4, 3, 3]))
+    assert row["n_rounds"] == 10 and row["matches"] == 3
+    assert row["label"] in ("no_gain", "unclear", "value")
+    assert row["value"] is not None and row["lo"] is not None and row["hi"] is not None
+    assert row["lo"] <= row["value"] <= row["hi"]
+    assert row["label"] == values.label_for(row["lo"], row["hi"])
+
+
+def test_repeated_contests_in_one_round_count_that_round_once():
+    row = _row(_won_rounds([3, 3, 3], contests_per_round=4))
+    assert row["n"] == 36 and row["won"] == 36
+    assert row["n_rounds"] == 9 and row["label"] == "no_data"                   # 36 contests, 9 rounds
+
+
+def test_lost_and_unresolved_contests_do_not_count_toward_n():
+    rounds = _won_rounds([4, 3, 3])
+    rounds.append(make_round(0, "defense", {1}, contests={"A": [[5.0, "defense", 9.0, [3, 3]],
+                                                                [7.0, None, None, [3, 3]]]}))
+    row = _row(rounds)
+    assert row["n_rounds"] == 10 and row["won"] == 10 and row["n"] == 12 and row["unresolved"] == 1
+    assert _row(rounds, "defense")["n_rounds"] == 1 and _row(rounds, "defense")["label"] == "no_data"
+
+
+def test_contest_rows_no_longer_carry_the_unused_round_win_field():
+    assert "round_win" not in _row(_won_rounds([4, 3, 3]))
+    assert "adjusted" not in _row(_won_rounds([4, 3, 3]))

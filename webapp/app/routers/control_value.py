@@ -80,6 +80,21 @@ def _pct(value) -> str:
     return "-" if value is None else f"{round(value * 100):d}%"
 
 
+def _contest_text(contest) -> str | None:
+    """"won X of Y", then the won contests' adjusted points with their interval and their own n (distinct rounds), or
+    the R12 wording when they do not support one. Never a bare points figure. The figure is for the whole round, so
+    it does not change with the window."""
+    if not contest:
+        return None
+    counts = f"won {contest['won']} of {contest['n']}"
+    n = f"n={contest.get('n_rounds', 0)} rounds"
+    label = contest.get("label", "no_data")
+    if label == "value" and contest.get("value") is not None and contest.get("lo") is not None \
+            and contest.get("hi") is not None:
+        return f"{counts}; {_signed(contest['value'])} pts ({_signed(contest['lo'])} to {_signed(contest['hi'])}), {n}"
+    return f"{counts}; {LABEL_TEXT.get(label) or LABEL_TEXT['no_data']} ({n})"
+
+
 def _rows(meta: dict, side: str, window: str, usage: dict | None) -> list:
     """The area table: one dict per area, every figure with its n. `usage` is None when logged out (R18)."""
     stored = (meta["areas"].get(side) or {}).get(window) or {}
@@ -95,9 +110,7 @@ def _rows(meta: dict, side: str, window: str, usage: dict | None) -> list:
             "interval": "-" if a["lo"] is None or a["hi"] is None else f"{_signed(a['lo'])} to {_signed(a['hi'])}",
             "n": f"n={a['n_held']} held, n={a['n_other']} other",
             "contested": _pct(a["contested_share"]),
-            "contest": None if not contest else (
-                f"{contest['won']} of {contest['n']} won (n={contest['n']})"
-                + ("" if contest.get("adjusted") is None else f", {_signed(contest['adjusted'])} pts")),
+            "contest": _contest_text(contest),
         }
         if usage is not None:
             u = held.get(name) or {"held": 0, "n": 0}

@@ -93,7 +93,7 @@ def env(tmp_path, monkeypatch):
 
 
 def seed(db, i=1, rounds=(1,), plant_time=None, offset=2.0, branch="release-13.08", unknown=True,
-         outcome="Team A Won"):
+         outcome="Team A Won", planted=None):
     players = [Player(display_name=f"P{i}-{s}#1") for s in range(10)]
     db.add_all(players)
     match = Match(external_id=f"m-{i}", source=MatchSource.SCRAPED, map_name="Ascent",
@@ -114,7 +114,8 @@ def seed(db, i=1, rounds=(1,), plant_time=None, offset=2.0, branch="release-13.0
         db.add(ReplayPlayer(replay_id=replay.id, slot=slot, agent="Jett", match_player_id=mp.id,
                             side_group="A" if slot < 5 else "B"))
     for n in rounds:
-        db.add(Round(match_id=match.id, round_number=n, outcome=outcome, plant_time=plant_time))
+        db.add(Round(match_id=match.id, round_number=n, outcome=outcome, plant_time=plant_time,
+                     planted=(plant_time is not None) if planted is None else planted))
         db.add(ReplayRound(replay_id=replay.id, round_number=n, data=fmt.encode_blob(BLOB)))
     db.flush()
     for n in rounds:
@@ -216,7 +217,7 @@ def test_changed_control_fingerprint_or_plant_time_makes_the_replay_pending(env)
     CFP[(rid, 1)] = "changed"
     assert store.condense_replay(env.factory, rid) == "ok:1"
     assert store.pending_replay_ids(env.db, 5, set()) == []
-    env.db.execute(sa.update(Round).values(plant_time=33.0))
+    env.db.execute(sa.update(Round).values(planted=True, plant_time=33.0))
     env.db.commit()
     assert store.pending_replay_ids(env.db, 5, set()) == [rid]
     assert store.condense_replay(env.factory, rid) == "ok:1"
@@ -376,6 +377,150 @@ def test_current_rounds_leaves_out_stale_control_and_pending_layouts(env):
     env.db.execute(sa.update(Round).where(Round.match_id == a.match.id).values(outcome="Team B Won"))
     env.db.commit()
     assert store.current_rounds(env.db, KEY, with_data=False) == []      # the record fingerprint moved on
+
+
+# ---- R2 ruling 3: a phantom plant is not a plant (scoring/plant_window.effective_plant_time) ----------------
+
+def test_a_phantom_plant_is_no_plant_in_the_record_and_its_fingerprint(env):
+    s = seed(env.db, plant_time=10.0, planted=True, outcome="Team A Time Win")
+    inputs = store.replay_inputs(env.db, s.replay)
+    rec, fp = store.record_for_round(inputs, 1)
+    assert rec["plant"] is None
+    assert fp == store.record_fingerprint("cfp-1-1", inputs.areas_hash, "Team A Time Win", None, 2.0, s.match.id,
+                                          side_players(s))
+    assert all(w["key"].startswith("pre:") for w in rec["windows"])          # no post-plant windows
+
+
+def test_a_plant_time_without_the_planted_flag_is_no_plant(env):
+    s = seed(env.db, plant_time=10.0, planted=False)
+    assert store.record_for_round(store.replay_inputs(env.db, s.replay), 1)[0]["plant"] is None
+
+
+def test_a_real_plant_still_reads_its_time_minus_the_offset(env):
+    s = seed(env.db, plant_time=10.0, planted=True, outcome="Team A Won")
+    assert store.record_for_round(store.replay_inputs(env.db, s.replay), 1)[0]["plant"] == 8.0
+
+
+def test_the_expected_fingerprint_follows_the_effective_plant_time(env):
+    s = seed(env.db, plant_time=10.0, planted=True, outcome="Team A Time Win")
+    rid = s.replay.id
+    assert store.condense_replay(env.factory, rid) == "ok:1"
+    assert store.pending_replay_ids(env.db, 5, set()) == []
+    env.db.execute(sa.update(Round).values(plant_time=44.0))                  # still phantom: nothing changed
+    env.db.commit()
+    assert store.pending_replay_ids(env.db, 5, set()) == []
+    env.db.execute(sa.update(Round).values(outcome="Team A Won"))             # now a real plant: the record is stale
+    env.db.commit()
+    assert store.pending_replay_ids(env.db, 5, set()) == [rid]
+
+
+# ---- R2 ruling 2: a layout is not rebuilt until it is complete ---------------------------------------------
+
+def _held(env):
+    env.db.expire_all()
+    return store.incomplete_replays(env.db, KEY)
+
+
+def test_a_layout_with_every_record_current_is_complete(env):
+    for i in (1, 2):
+        store.condense_replay(env.factory, seed(env.db, i).replay.id)
+    assert _held(env) == []
+
+
+def test_an_ok_control_row_stale_against_the_current_fingerprint_holds_the_layout(env):
+    a, b = seed(env.db, 1), seed(env.db, 2)
+    for s in (a, b):
+        store.condense_replay(env.factory, s.replay.id)
+    CFP[(b.replay.id, 1)] = "newer"                                  # a CONTROL_REVISION / geometry change
+    assert _held(env) == [b.replay.id]
+
+
+def test_a_failed_control_row_does_not_hold_the_layout(env):
+    a, b = seed(env.db, 1), seed(env.db, 2)
+    for s in (a, b):
+        store.condense_replay(env.factory, s.replay.id)
+    CFP[(b.replay.id, 1)] = "newer"
+    env.db.execute(sa.update(ReplayRoundControl).where(ReplayRoundControl.replay_id == b.replay.id)
+                   .values(status="failed"))
+    env.db.commit()
+    assert _held(env) == []
+
+
+def test_a_round_with_no_control_row_yet_holds_but_a_replay_with_none_at_all_does_not(env):
+    s = seed(env.db, 1, rounds=(1, 2))
+    store.condense_replay(env.factory, s.replay.id)
+    env.db.execute(sa.delete(ReplayRoundControl).where(ReplayRoundControl.round_number == 2))
+    env.db.commit()
+    assert _held(env) == [s.replay.id]                               # being processed: round 2 will get a row
+    env.db.execute(sa.delete(ReplayRoundControl))
+    env.db.commit()
+    assert _held(env) == []                                          # control never touched it: not waited for
+
+
+def test_an_ok_current_control_row_with_no_record_holds_until_condensed(env):
+    s = seed(env.db, 1)
+    assert _held(env) == [s.replay.id]
+    store.condense_replay(env.factory, s.replay.id)
+    assert _held(env) == []
+
+
+def test_a_stale_record_holds_and_a_failed_record_does_not(env):
+    s = seed(env.db, 1)
+    store.condense_replay(env.factory, s.replay.id)
+    env.db.execute(sa.update(Round).values(outcome="Team B Won"))    # the record's fingerprint moved
+    env.db.commit()
+    assert _held(env) == [s.replay.id]
+    f = seed(env.db, 2, unknown=False)
+    store.condense_replay(env.factory, f.replay.id)                  # stored failed
+    assert f.replay.id not in _held(env)
+
+
+def test_a_record_made_under_other_rules_holds(env):
+    s = seed(env.db, 1)
+    store.condense_replay(env.factory, s.replay.id)
+    env.db.execute(sa.update(ReplayRoundControlValue).values(rules_version=record.RULES_VERSION - 1))
+    env.db.commit()
+    assert _held(env) == [s.replay.id]
+
+
+def test_pending_layouts_are_not_waited_for(env):
+    seed(env.db, 1, branch="release-14.00")
+    assert _held(env) == []
+
+
+def test_rebuild_due_and_rebuild_hold_while_a_control_recompute_is_under_way(env):
+    shapes = _build_corpus(env)
+    assert store.rebuild(env.factory, KEY).startswith("ok:")
+    c = shapes[2]
+    CFP[(c.replay.id, 1)] = "newer"                                  # c's control row goes stale
+    CFP[(c.replay.id, 13)] = "newer"
+    for s in shapes:
+        _age(env, s.replay.id, 500)
+    assert store.rebuild_due(env.db, KEY) is False                   # the key moved (c dropped out) but it is held
+    assert store.rebuild(env.factory, KEY) == "skipped:incomplete"
+    env.db.expire_all()
+    meta, stale = store.read_meta(env.db, KEY)
+    assert meta["rounds"] == 6 and stale is True                     # the stored build stays, with the note
+    env.db.execute(sa.update(ReplayRoundControl).where(ReplayRoundControl.replay_id == c.replay.id)
+                   .values(fingerprint="newer"))
+    env.db.commit()
+    assert store.condense_replay(env.factory, c.replay.id) == "ok:2"
+    for s in shapes:
+        _age(env, s.replay.id, 500)
+    assert store.rebuild_due(env.db, KEY) is True                    # complete again
+    assert store.rebuild(env.factory, KEY).startswith("ok:")
+
+
+def test_a_build_is_stale_while_held_even_when_the_keys_agree_only_because_rounds_dropped_out(env):
+    a = seed(env.db, 1)
+    add_model(env.db, [a.match.id])
+    store.condense_replay(env.factory, a.replay.id)
+    assert store.rebuild(env.factory, KEY).startswith("ok:")
+    seed(env.db, 2)                                                  # a second replay: control ok, record not made yet
+    store.clear_cache()
+    env.db.expire_all()
+    meta, stale = store.read_meta(env.db, KEY)
+    assert meta is not None and stale is True
 
 
 def test_asset_keys_lists_linked_ok_layouts(env):

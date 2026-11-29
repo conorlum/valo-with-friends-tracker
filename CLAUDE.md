@@ -375,7 +375,10 @@ or builds; it 404s on the demo. The code is `app/controlvalue/` (pure: `rules.py
   makes them stale and the loop redoes them.
 - The loop (`app/services/control_value_sweep.py`) runs in the web process every 30 s after a 60 s delay: it condenses
   up to 2 replays, then builds one layout whose corpus key moved and whose records have been quiet for 120 s. It
-  starts only when `CONTROL_VALUE_AUTO` is set (on in `render.yaml`) and never in demo mode.
+  starts only when `CONTROL_VALUE_AUTO` is set (on in `render.yaml`) and never in demo mode. A layout is not rebuilt
+  while any linked replay on it has work outstanding (`incomplete_replays`: a stale or not-yet-computed control row, or
+  an ok, current one whose record is missing or stale; failed rows and replays control never touched don't count): the
+  stored build stays and the page shows the "updating" note. A plant is `effective_plant_time` (no phantom plants).
 - `scripts/control_value.py measure | status | show` is the owner's read-only command, run through
   `scripts/with_friends_db.py --read-only`: `measure` condenses and builds in memory and writes a product file per
   layout, `status` compares stored and current corpus keys, `show` prints a stored build's areas.
