@@ -938,9 +938,31 @@ CHOKE_EXPORT = """
       moved: text(T.exportAsset("Ascent", moved.chokes, moved.nextId)),
       removed: text(T.exportAsset("Ascent", T.remove(c, a), n)),
       added: text(T.exportAsset("Ascent", added.chokes, added.nextId)),
+      sited: text(T.exportAsset("Ascent", T.setSite(c, a, "A"), n)),
     };
   }
 """
+
+
+CHOKE_SITE = """
+  function run(p) {
+    const c = p.chokes, a = p.a;
+    const set = T.setSite(c, a, "B"), cleared = T.setSite(set, a, null), blank = T.setSite(set, a, "");
+    const odd = T.exportAsset("Ascent", [{id: 1, name: "x", cells: [1], source: "auto", deleted: false, site: ""}], 2);
+    const pick = (list) => list.find((x) => x.id === a);
+    return {set: pick(set), cleared: pick(cleared), blank: pick(blank), untouched: pick(c), odd: odd.chokes[0]};
+  }
+"""
+
+
+def test_set_site_sets_and_clears_the_key():
+    data = control_tagger.choke_data("Ascent")
+    a = next(c["id"] for c in data["chokes"] if not c["deleted"] and c["source"] == "auto")
+    got = run_node(CHOKE_SITE, {"chokes": data["chokes"], "a": a})
+    assert got["set"]["site"] == "B" and got["set"]["source"] == "hand"
+    assert "site" not in got["cleared"] and "site" not in got["blank"]
+    assert "site" not in got["untouched"]
+    assert "site" not in got["odd"], "chokeCopy drops an empty site"
 
 
 def test_a_choke_export_round_trips_through_choke_assets(tmp_path):
@@ -976,7 +998,15 @@ def test_a_choke_export_round_trips_through_choke_assets(tmp_path):
         return choke_assets.load("Ascent", folder), choke_assets.asset_hash("Ascent", folder), folder
 
     base, base_hash, _ = asset("unchanged")
-    assert [vars(c) for c in base] == data["chokes"] and base_hash == choke_assets.asset_hash("Ascent")
+    assert [choke_assets.as_dict(c) for c in base] == data["chokes"] and base_hash == choke_assets.asset_hash("Ascent")
+    # a site set on the page exports as save writes it, as a hand choke, and stales nothing
+    tagged = choke_assets.load("Ascent")
+    for c in tagged:
+        if c.id == a:
+            c.site, c.source = "A", "hand"
+    choke_assets.save("Ascent", tagged, choke_assets.load_next_id("Ascent"), saved)
+    assert got["sited"] == (saved / "Ascent.chokes.json").read_text(encoding="utf-8")
+    assert asset("sited")[1] == base_hash
     renamed, renamed_hash, _ = asset("renamed")
     assert next(c for c in renamed if c.id == a).name == "Heaven" and renamed_hash == base_hash, "a rename is free"
     for kind in ("moved", "removed", "added"):
@@ -1101,6 +1131,12 @@ def test_the_page_builds_with_the_choke_mode(tmp_path):
                    'id="chokeDelete"', 'id="chokeMake"', "app/static/data/control/&lt;Map&gt;.chokes.json",
                    "Renaming changes no fingerprint", "scripts/compute_control.py", "T.exportAsset(", "T.assetText(body)", "chokeNextId()", 'a.download = state.map + ".chokes.json"'):
         assert needle in page, needle
+    assert 'id="chokeSite"' in page and "T.setSite(" in page
+    assert data["maps"]["Ascent"]["sites"] == ["A", "B"]
+    haven = tmp_path / "haven.html"
+    assert control_tagger.main(["--out", str(haven), "--map", "Haven"]) == 0
+    haven_data = json.loads(haven.read_text(encoding="utf-8").split("var DATA = ", 1)[1].split(";\n", 1)[0])
+    assert haven_data["maps"]["Haven"]["sites"] == ["A", "B", "C"]
     assert "Backspace" not in page, "only Delete deletes a choke"
     # the page's own script parses
     script = page.split("<script>")[2].split("</script>")[0]

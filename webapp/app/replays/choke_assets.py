@@ -28,6 +28,15 @@ class Choke:
     cells: list[int]
     source: str = "auto"     # "auto" | "hand"
     deleted: bool = False
+    site: str | None = None  # a site letter of the map's region ("A"), or None: not an entrance
+
+
+def as_dict(choke: Choke) -> dict:
+    """The choke as the file and the tagger page hold it: `site` only when set, so an untagged file is unchanged."""
+    d = asdict(choke)
+    if d["site"] is None:
+        del d["site"]
+    return d
 
 
 def merge(existing: list[Choke], detected: list[list[int]], next_id: int) -> tuple[list[Choke], int]:
@@ -57,7 +66,7 @@ def save(name: str, chokes: list[Choke], next_id: int, asset_dir: Path = ASSET_D
     path = _path(name, asset_dir)
     next_id = max(next_id, max([c.id for c in chokes] + [0]) + 1)
     body = {"version": 1, "map": name, "next_id": next_id,
-            "chokes": [asdict(c) for c in sorted(chokes, key=lambda c: c.id)]}
+            "chokes": [as_dict(c) for c in sorted(chokes, key=lambda c: c.id)]}
     path.write_text(json.dumps(body, indent=1) + "\n", encoding="utf-8")
     return path
 

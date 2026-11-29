@@ -1,6 +1,8 @@
 """Chokes (docs/superpowers/specs/2026-10-02-timing-gaps-design.md, section 2): narrow passages found in a
 map's walkable grid, kept per map, with hand edits surviving a re-run."""
 
+import json
+
 import numpy as np
 
 from app.control import chokes as ck
@@ -94,6 +96,54 @@ def test_save_load_and_hash(tmp_path):
     ca.save("Toy", [ca.Choke(1, "Door", [5, 6], deleted=True)], 7, tmp_path)
     assert ca.asset_hash("Toy", tmp_path) != h, "a tombstone changes the hash"
     assert ca.load("None", tmp_path) is None and ca.asset_hash("None", tmp_path) is None
+
+
+def test_a_site_round_trips_and_is_written_only_when_set(tmp_path):
+    chokes = [ca.Choke(1, "1", [5, 6]), ca.Choke(2, "2", [9], site="A"), ca.Choke(3, "3", [11])]
+    path = ca.save("Toy", chokes, 4, tmp_path)
+    loaded = ca.load("Toy", tmp_path)
+    assert [c.site for c in loaded] == [None, "A", None] and loaded == chokes
+    text = path.read_text(encoding="utf-8")
+    assert text.count('"site": "A"') == 1 and '"site": null' not in text and text.count('"site"') == 1
+
+
+def test_a_file_with_no_sites_is_byte_identical_to_the_old_writer(tmp_path):
+    chokes = [ca.Choke(2, "Door", [9], source="hand"), ca.Choke(1, "1", [5, 6], deleted=True)]
+    old = {"version": 1, "map": "Toy", "next_id": 3,
+           "chokes": [{"id": c.id, "name": c.name, "cells": c.cells, "source": c.source, "deleted": c.deleted}
+                      for c in sorted(chokes, key=lambda c: c.id)]}
+    path = ca.save("Toy", chokes, 3, tmp_path)
+    assert path.read_text(encoding="utf-8") == json.dumps(old, indent=1) + "\n"
+
+
+def test_as_dict_drops_only_an_unset_site():
+    assert list(ca.as_dict(ca.Choke(1, "1", [5]))) == ["id", "name", "cells", "source", "deleted"]
+    assert list(ca.as_dict(ca.Choke(1, "1", [5], site="B"))) == ["id", "name", "cells", "source", "deleted", "site"]
+
+
+def test_the_hash_ignores_site(tmp_path):
+    hashes = []
+    for site in (None, "A", "B"):
+        ca.save("Toy", [ca.Choke(1, "1", [5, 6], site=site), ca.Choke(2, "2", [9])], 3, tmp_path)
+        hashes.append(ca.asset_hash("Toy", tmp_path))
+    assert hashes[0] == hashes[1] == hashes[2]
+
+
+def test_merge_keeps_the_site_of_a_refound_auto_choke_and_of_a_hand_choke():
+    auto = ca.Choke(1, "1", [5, 6], site="B")
+    hand = ca.Choke(2, "Door", [20, 21], source="hand", site="A")
+    gone = ca.Choke(3, "3", [30], deleted=True, site="C")
+    merged, _ = ca.merge([auto, hand, gone], [[5, 6], [20, 21], [30]], 4)
+    by_id = {c.id: c for c in merged}
+    assert by_id[1].site == "B" and by_id[2].site == "A" and by_id[3].site == "C"
+
+
+def test_load_reads_a_file_with_no_site_key(tmp_path):
+    body = {"version": 1, "map": "Toy", "next_id": 3,
+            "chokes": [{"id": 1, "name": "1", "cells": [5], "source": "auto", "deleted": False},
+                       {"id": 2, "name": "2", "cells": [6], "source": "hand", "deleted": True}]}
+    (tmp_path / "Toy.chokes.json").write_text(json.dumps(body, indent=1) + "\n", encoding="utf-8")
+    assert [c.site for c in ca.load("Toy", tmp_path)] == [None, None]
 
 
 def test_the_asset_folder_is_the_control_masks_folder():
