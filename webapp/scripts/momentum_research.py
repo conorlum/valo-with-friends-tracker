@@ -40,7 +40,7 @@ import momentum_stats as ms  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BASE_SEED = 20261126
-CODE_VERSION = 2  # 2: D9 sensitivity rows in the stored window results
+CODE_VERSION = 3  # 2: D9 sensitivity rows in the stored window results; 3: D10 per-friend floor, no stranger-only levels
 DEFAULT_DRAWS = 1000
 
 PRIMARY_EVENTS = ("multikill", "first_kill")
@@ -428,6 +428,8 @@ def _compute_match(ctx: Context, unit) -> dict:
     levels = []
     for level in sorted(found, key=str):
         c = counts.get(level, {"n_matches": 0, "n_players": 0})
+        if c["n_matches"] == 0:  # a level only strangers hold: not stored, not printed, not in the BH family
+            continue
         levels.append({"level": _level_json(name, level), "n_matches": c["n_matches"],
                        "n_players": c["n_players"],
                        "pooled": {m: found[level].get(m, _empty()) for m in per_measure}})
@@ -514,6 +516,13 @@ def _p_cell(e) -> str:
     if e is None or "na" in e:
         return "n/a"
     return e["p_label"]
+
+
+def _shrunk_cell(f: dict, m: str) -> str:
+    s = f.get("shrunk")
+    if s is None or not math.isfinite(s):
+        return "n/a"
+    return f"{_num(s)} {MEASURE_UNIT[m]}"
 
 
 def _n_cells(e) -> list:
@@ -786,8 +795,11 @@ def render(results: dict, meta: dict, names: dict) -> str:
     add("")
     add("Each friend's own effect with its bootstrap CI, and the same estimate shrunk toward the pooled friend "
         "effect (empirical Bayes: tau^2 = max(0, variance of the estimates - mean of their variances); "
-        "shrunk = pooled + tau^2/(tau^2 + v) x (estimate - pooled)). Friends with no usable window rows are "
-        "left out.")
+        "shrunk = pooled + tau^2/(tau^2 + v) x (estimate - pooled)). A friend gets a CI and a shrunk estimate "
+        f"only with at least {ms.PER_FRIEND_MIN_MATCHES} matches holding their outcome rounds for that condition "
+        "(the matches column); below that the raw figure and counts are shown, CI and shrunk are n/a, and the "
+        "friend is left out of tau^2. A raw figure with no observation behind it (measure a with no duel in the "
+        "window) is n/a. Friends with no window rows are left out.")
     add("")
     rows = []
     for e in PRIMARY_EVENTS:
@@ -798,7 +810,7 @@ def render(results: dict, meta: dict, names: dict) -> str:
                 for pid in sorted(per, key=lambda p: (_name_of(names, p), int(p))):
                     f = per[pid]
                     rows.append([_name_of(names, pid), e, str(k), m, _effect_cell(f, m), _ci_cell(f),
-                                 f"{_num(f['shrunk'])} {MEASURE_UNIT[m]}"] + _n_cells(f))
+                                 _shrunk_cell(f, m)] + _n_cells(f))
     L += _table(["Friend", "Event", "K", "Measure", "Raw effect", "95% CI", "Shrunk effect"] + N_HEAD, rows)
     add("")
 

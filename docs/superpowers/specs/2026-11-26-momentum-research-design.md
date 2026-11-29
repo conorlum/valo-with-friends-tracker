@@ -50,6 +50,11 @@ migration, route or background job.
   that in simulation the declared controls lean about +0.5 point under no effect (the score carries the player's
   own earlier rounds). Sensitivity rows are in neither the Holm nor the BH family, have their own seed keys, and
   are stored with their condition's result.
+- **D10 Per-friend floor** (owner ruling). A friend gets a CI and a shrunk estimate only with at least 20 matches
+  holding their outcome rounds for that condition (`n_matches` in the friend's counts). Below that the raw figure
+  and counts are shown, CI and shrunk are "n/a", and the friend is left out of tau^2. A figure with no window
+  observation behind it (measure a with no duel in the window) is "n/a", not 0. Match-level levels no friend holds
+  are neither stored nor printed, and are not in the BH family.
 
 ## Rules
 

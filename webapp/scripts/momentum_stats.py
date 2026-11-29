@@ -30,6 +30,8 @@ FOLDS = 5
 NA_DEFINED = "n/a: defined by the event"
 CONTROL_NAMES = ("loadout", "team_loadout", "enemy_loadout", "attack", "half2", "half3", "round", "score_diff")
 _RCOND = 1e-10
+PER_FRIEND_MIN_MATCHES = 20  # D10: matches holding a friend's outcome rounds before they get a CI and a shrunk value
+N_COUNTS = 6  # [events, window rounds, comparison rounds, duels, player-matches, window observations]
 
 
 # ------------------------------------------------------------------------------------------------ expectation
@@ -303,12 +305,13 @@ def match_stats(window_rows: dict, comparison_rows: dict, measure: Measure, spli
         if entry is None:
             entry = out[match_id] = [np.zeros((p, p)), np.zeros(p), {}]
         if group is not None:
-            cnt = entry[2].setdefault(group, [0, 0, 0, 0, 0])
+            cnt = entry[2].setdefault(group, [0] * N_COUNTS)
             cnt[0] += event_count.get(mp, 0)
             cnt[1] += len(wrows)
             cnt[2] += len(crows)
             cnt[3] += sum(len(r.duels) for r in wrows)
             cnt[4] += 1
+            cnt[5] += sum(len(measure.values(r)) for r in wrows)
         n = len(ys)
         if n < 2:
             continue
@@ -325,12 +328,12 @@ def match_stats(window_rows: dict, comparison_rows: dict, measure: Measure, spli
         entry[1] += Z.T @ y
     for entry in out.values():
         for g in groups:
-            entry[2].setdefault(g, [0, 0, 0, 0, 0])
+            entry[2].setdefault(g, [0] * N_COUNTS)
     return out
 
 
 def _counts(stats: MatchStats, ids):
-    tot = {g: [0, 0, 0, 0] for g in stats.groups}
+    tot = {g: [0, 0, 0, 0, 0] for g in stats.groups}
     matches = {g: set() for g in stats.groups}
     for m in ids:
         for g, c in stats[m][2].items():
@@ -338,6 +341,7 @@ def _counts(stats: MatchStats, ids):
                 continue
             for j in range(4):
                 tot[g][j] += c[j]
+            tot[g][4] += c[5]
             if c[1] > 0:
                 matches[g].add(m)
     return tot, matches
@@ -361,9 +365,10 @@ def within_effect(stats: MatchStats, match_ids=None) -> dict:
     tot, matches = _counts(stats, ids)
     out = {}
     for g, col in zip(stats.groups, stats.group_cols):
-        n_ev, n_w, n_c, n_d = tot[g]
+        n_ev, n_w, n_c, n_d, n_obs = tot[g]
         out[g] = {
-            "coef": float(beta[col] * stats.scale) if n_w > 0 else float("nan"),
+            # no window observation (e.g. measure a with no duel in the window) is no data, not a zero
+            "coef": float(beta[col] * stats.scale) if n_w > 0 and n_obs > 0 else float("nan"),
             "n_events": n_ev, "n_window": n_w, "n_comparison": n_c, "n_duels": n_d,
             "n_matches": len(matches[g]),
         }
@@ -387,7 +392,7 @@ def bootstrap(stats: MatchStats, draws: int, seed: int) -> np.ndarray:
     if n:
         A = np.stack([stats[k][0].ravel() for k in keys])
         B = np.stack([stats[k][1] for k in keys])
-        W = np.array([[stats[k][2][g][1] for g in stats.groups] for k in keys], dtype=float).reshape(n, G)
+        W = np.array([[stats[k][2][g][5] for g in stats.groups] for k in keys], dtype=float).reshape(n, G)
         p = B.shape[1]
         rng = np.random.default_rng(seed)
         for d in range(draws):
@@ -443,18 +448,28 @@ def per_friend(estimates, variances, pooled: float) -> list:
 
 
 def per_friend_effects(stats: MatchStats, pooled: float, draws: int, seed: int) -> dict:
-    """{friend id: {summarise(...) keys, counts, shrunk}} from a split="per_friend" stats object."""
+    """{friend id: {summarise(...) keys, counts, shrunk}} from a split="per_friend" stats object.
+
+    D10: a friend with fewer than PER_FRIEND_MIN_MATCHES matches holding their outcome rounds keeps `est` and the
+    counts, but lo/hi/p/var/shrunk are NaN and p_label is "n/a"; only friends at or above the floor enter
+    per_friend(...) (tau^2 and the shrinkage). A friend with no window rounds at all is left out."""
     if stats.split != "per_friend":
         raise ValueError("per_friend_effects needs split='per_friend' stats")
+    nan = float("nan")
     point = within_effect(stats)
     d = bootstrap(stats, draws, seed)
     rows = {}
     for j, g in enumerate(stats.groups):
-        s = summarise(point[g]["coef"], d[:, j]) if np.isfinite(point[g]["coef"]) else None
-        if s is None or not np.isfinite(s["var"]):
+        counts = {k: v for k, v in point[g].items() if k != "coef"}
+        if counts["n_window"] == 0:
             continue
-        rows[g] = {**s, **{k: v for k, v in point[g].items() if k != "coef"}}
-    ids = list(rows)
+        est = point[g]["coef"]
+        s = summarise(est, d[:, j]) if np.isfinite(est) and counts["n_matches"] >= PER_FRIEND_MIN_MATCHES else None
+        if s is None or not np.isfinite(s["var"]):
+            s = {"est": est, "lo": nan, "hi": nan, "p": nan, "var": nan, "p_label": "n/a",
+                 "n_draws": 0}
+        rows[g] = {**s, **counts, "shrunk": nan}
+    ids = [g for g in rows if np.isfinite(rows[g]["var"])]
     shrunk = per_friend([rows[g]["est"] for g in ids], [rows[g]["var"] for g in ids], pooled)
     for g, s in zip(ids, shrunk):
         rows[g]["shrunk"] = s

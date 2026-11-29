@@ -116,6 +116,27 @@ def test_caveat_names_the_upward_bias_for_kills_behind(report_text):
     assert "kills_ahead is biased downward" in caveat
 
 
+def test_a_level_no_friend_holds_is_not_stored_or_counted(cache_file):
+    matches, _names = mres.load_cache(cache_file)
+    ctx = mres.Context(matches, 10)
+    levels = ctx.levels()["session"]
+    base = mres._roundtrip(mres.compute_unit(ctx, ("match", "session", 0)))
+    stranger_keys = [(pid, m.match_id) for m in matches[:6] for pid in set(m.player_id.values())
+                     if pid > 100][:4]
+    assert stranger_keys
+    for key in stranger_keys:
+        levels[key] = 99  # a level only strangers hold
+    res = mres._roundtrip(mres.compute_unit(ctx, ("match", "session", 0)))
+    assert [lv["level"] for lv in res["levels"]] == [lv["level"] for lv in base["levels"]]
+    assert all(lv["n_matches"] > 0 for lv in res["levels"])
+    assert not [e for e in mres._expl_entries({"match|session|0": res}) if e["level"]["n_matches"] == 0]
+
+
+def test_per_friend_paragraph_states_the_floor(report_text):
+    section = report_text.split("## Per friend")[1].split("\n## ")[0]
+    assert "20 matches" in section
+
+
 def _eff(p, n_draws=1000):
     return {"p": p, "n_draws": n_draws}
 

@@ -419,6 +419,57 @@ def test_per_friend_effects_are_shrunk_toward_the_pooled_one():
     assert draws.shape == (20, 5)
 
 
+def _with_friend_matches(per, friend, n):
+    """A copy of `per` in which `friend` holds window rounds in only the first n of their matches."""
+    import copy
+    out = copy.deepcopy(per)
+    kept = 0
+    for mid in out:
+        c = out[mid][2][friend]
+        if c[1] > 0:
+            kept += 1
+            if kept > n:
+                c[:] = [0] * len(c)
+    return out
+
+
+def test_per_friend_floor_is_a_named_twenty():
+    assert ms.PER_FRIEND_MIN_MATCHES == 20
+
+
+def test_friend_below_the_floor_has_no_ci_or_shrunk_and_leaves_the_others_alone():
+    ds = data("planted")
+    pooled = ms.within_effect(stats_of(ds))["friend"]["coef"]
+    per = stats_of(ds, split="per_friend")
+    below = ms.per_friend_effects(_with_friend_matches(per, 1, ms.PER_FRIEND_MIN_MATCHES - 1), pooled, 100, 3)
+    r = below[1]
+    assert r["n_matches"] == ms.PER_FRIEND_MIN_MATCHES - 1
+    assert np.isfinite(r["est"]) and r["n_window"] > 0
+    for key in ("lo", "hi", "p", "var", "shrunk"):
+        assert np.isnan(r[key]), key
+    assert r["p_label"] == "n/a"
+    others = [2, 3, 4, 5]
+    expected = ms.per_friend([below[g]["est"] for g in others], [below[g]["var"] for g in others], pooled)
+    assert [below[g]["shrunk"] for g in others] == pytest.approx(expected)
+    at = ms.per_friend_effects(_with_friend_matches(per, 1, ms.PER_FRIEND_MIN_MATCHES), pooled, 100, 3)
+    assert at[1]["n_matches"] == ms.PER_FRIEND_MIN_MATCHES
+    for key in ("lo", "hi", "p", "var", "shrunk"):
+        assert np.isfinite(at[1][key]), key
+
+
+def test_zero_window_duels_give_nan_not_zero():
+    ds = data("planted")
+    window, comparison = sets(ds)
+    no_duels = ms.Measure("a", 100.0, lambda row: () if row.is_friend else (0.5, -0.5))
+    for split in ("friend", "per_friend"):
+        stats = ms.match_stats(window, comparison, no_duels, split, True, events=ds.events["multikill"])
+        for res in ms.within_effect(stats).values():
+            assert np.isnan(res["coef"]) and res["n_window"] > 0
+        assert np.isnan(ms.bootstrap(stats, 5, seed=1)).all()
+    rows = ms.per_friend_effects(ms.match_stats(window, comparison, no_duels, "per_friend", True), 1.0, 20, 1)
+    assert rows and all(np.isnan(r["est"]) and np.isnan(r["shrunk"]) for r in rows.values())
+
+
 # ---------------------------------------------------------------- match-level conditions
 
 def _session_rows(ds, measure="a"):
