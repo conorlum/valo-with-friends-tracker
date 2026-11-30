@@ -31,6 +31,8 @@ WINDOWS_S = (1.5, 3.0, 5.0, 10.0)
 DISABLING = {"concussed", "stunned", "pulled", "levitated", "detained"}
 _EPS = 0.05                         # alive counts and positions are read this long before a death
 FIGHT_LOOKBACK_S = 3.0
+SPREAD_STEP_S = 2.0                 # R7: team spread and pair spacing are sampled this often
+GROUP_M = 15.0                      # R7: members of a group are each within this path distance of another member
 
 # The weapons a kill proves its killer was there and exposed with: app/scoring/impact.py:602
 # `_KILL_PROVES_KILLER_ALIVE` (guns, Melee and the agent guns Blade Storm, Overdrive, Headhunter, Tour De Force)
@@ -148,6 +150,100 @@ def _weapon(page_kills, i) -> str | None:
         row = (page_kills or {}).get(i)
     weapon = (row or {}).get("weapon")
     return weapon or None
+
+
+def _sample_times(t_start: float, t_end: float) -> list[float]:
+    out, k = [], 0
+    while t_start + k * SPREAD_STEP_S <= t_end + 1e-9:
+        out.append(t_start + k * SPREAD_STEP_S)
+        k += 1
+    return out
+
+
+def _walk_cells(rnd, paths: Paths, t: float, slots) -> dict[int, int]:
+    """Walkable cell of each slot alive at t with a position; the others are left out."""
+    out = {}
+    for s in sorted(slots):
+        if not rnd.alive(s, t):
+            continue
+        cell = cell_at(rnd, rnd.geo, s, t)
+        if cell is not None:
+            out[s] = snap_walkable(rnd.geo, cell)[0]
+    return out
+
+
+def _pair_m(paths: Paths, cells: dict[int, int], a: int, b: int):
+    """Path metres between two slots (a's search, else b's when a's is NaN); None when unreachable."""
+    d = paths.metres(cells[a])[cells[b]]
+    if math.isnan(d):
+        d = paths.metres(cells[b])[cells[a]]
+    return None if math.isnan(d) else float(d)
+
+
+def spread(rnd, paths: Paths, t_start: float, t_end: float) -> list[dict]:
+    """R7: every SPREAD_STEP_S from t_start to t_end, per team with at least 2 alive players that have a position:
+    {t, team, side, alive, mean_pair_m, largest_group, unreachable_pairs}. `side` is the team's "attack" or
+    "defense" from the round's link, None when the link names none. A player without a position at t is left out of
+    that sample (and of `alive`). Pairs with no path either way are skipped and counted in `unreachable_pairs`;
+    `mean_pair_m` is None if every pair was unreachable. `largest_group` is the biggest connected component of the
+    "path <= GROUP_M" graph."""
+    teams: dict = {}
+    for s, g in rnd.team.items():
+        teams.setdefault(g, []).append(s)
+    group_side = getattr(rnd, "group_side", {}) or {}
+    out = []
+    for t in _sample_times(t_start, t_end):
+        for team in sorted(teams):
+            cells = _walk_cells(rnd, paths, t, teams[team])
+            slots = sorted(cells)
+            if len(slots) < 2:
+                continue
+            parent = {s: s for s in slots}
+
+            def find(x):
+                while parent[x] != x:
+                    parent[x] = parent[parent[x]]
+                    x = parent[x]
+                return x
+
+            dists, skipped = [], 0
+            for i, a in enumerate(slots):
+                for b in slots[i + 1:]:
+                    d = _pair_m(paths, cells, a, b)
+                    if d is None:
+                        skipped += 1
+                        continue
+                    dists.append(d)
+                    if d <= GROUP_M:
+                        parent[find(a)] = find(b)
+            sizes: dict = {}
+            for s in slots:
+                sizes[find(s)] = sizes.get(find(s), 0) + 1
+            out.append({
+                "t": t, "team": team, "side": group_side.get(team), "alive": len(slots),
+                "mean_pair_m": _round(sum(dists) / len(dists)) if dists else None,
+                "largest_group": max(sizes.values()), "unreachable_pairs": skipped,
+            })
+    return out
+
+
+def pair_spacing(rnd, paths: Paths, t_start: float, t_end: float) -> dict:
+    """R6: {(a, b): [path metres per sample]} for same-team pairs (a < b) alive together with positions, one value
+    per SPREAD_STEP_S sample from t_start to t_end. Samples where the pair has no path are skipped."""
+    teams: dict = {}
+    for s, g in rnd.team.items():
+        teams.setdefault(g, []).append(s)
+    out: dict = {}
+    for t in _sample_times(t_start, t_end):
+        for team in teams:
+            cells = _walk_cells(rnd, paths, t, teams[team])
+            slots = sorted(cells)
+            for i, a in enumerate(slots):
+                for b in slots[i + 1:]:
+                    d = _pair_m(paths, cells, a, b)
+                    if d is not None:
+                        out.setdefault((a, b), []).append(d)
+    return out
 
 
 def _round(x, nd=3):
