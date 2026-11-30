@@ -147,6 +147,28 @@ def test_trend_hints_marks_wrong_moments(db):
     assert other["judged_wrong"] is False and other["wrong_moments"] == []
 
 
+def test_trend_hints_reads_only_columns_that_exist_before_migration_0039(db):
+    from sqlalchemy import event
+    ids, replays = build(db, 1)
+    mid = replays[0].match_id
+    point = db.query(CoachPoint).join(CoachReport).filter(CoachReport.match_id == mid).one()
+    db.add(CoachFeedback(point_id=point.id, author_player_id=ids[1], instance_index=0, verdict="wrong"))
+    db.commit()
+    new = ("coach_points.direction", "coach_points.measure", "coach_points.measure_values")
+
+    def refuse(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT") and any(n in statement for n in new):
+            raise RuntimeError("UndefinedColumn: " + statement[:60])
+
+    bind = db.get_bind()
+    event.listen(bind, "before_cursor_execute", refuse)
+    try:
+        hints = coach.trend_hints(db, ids[0], [mid])
+    finally:
+        event.remove(bind, "before_cursor_execute", refuse)
+    assert hints[mid][0]["title"] == "Title 0" and hints[mid][0]["judged_wrong"] is True
+
+
 def test_changed_trend_round_trips_and_seen_counts(db):
     ids, replays = build(db, 5)
     payload = trend_payload(replays)

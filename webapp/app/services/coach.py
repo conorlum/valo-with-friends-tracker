@@ -444,7 +444,11 @@ def trend_hints(db, player_id: int, match_ids) -> dict[int, list[dict]]:
         if report is None:
             out[match_id] = []
             continue
-        rows = points(db, report.id)
+        # Only the columns used, so this runs on a database that is not yet at migration 0039.
+        order = case((CoachPoint.polarity == "good", 0), else_=1)
+        rows = (db.query(CoachPoint.id, CoachPoint.polarity, CoachPoint.theme, CoachPoint.title,
+                         CoachPoint.instances)
+                .filter(CoachPoint.report_id == report.id).order_by(order, CoachPoint.ordinal).all())
         feedback = _feedback_by_point(db, [p.id for p in rows])
         swaps = _swaps_for(db, match_id, player_id)
         hints = []
