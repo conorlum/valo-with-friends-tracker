@@ -40,6 +40,104 @@ def extract_points(text: str) -> list | None:
     return None
 
 
+TREND_CAPS = {"good": 3, "improve": 3, "changed": 2}
+_TREND_STORED = ("polarity", "theme", "title", "body")
+
+
+def extract_trends(text: str) -> list | None:
+    """The `trends` list of the first JSON object in the text that has one (entries as sent)."""
+    decoder = json.JSONDecoder()
+    start = text.find("{")
+    while start != -1:
+        try:
+            value, _ = decoder.raw_decode(text[start:])
+        except json.JSONDecodeError:
+            value = None
+        if isinstance(value, dict) and isinstance(value.get("trends"), list):
+            return list(value["trends"])
+        start = text.find("{", start + 1)
+    return None
+
+
+def generate_trends(runs: list, run_dir: Path, book, call_model, model_name: str, brief: dict) -> dict:
+    """One trend run over `runs` (MatchRun, oldest first). A trend that fails the checker after the one repair is
+    dropped and counted, never published as unchecked."""
+    n = len(runs)
+    by_k = {run.k: run for run in runs}
+    text, session = call_model(prompt.trend_prompt(book, brief, n), None)
+    found = extract_trends(text)
+    if found is None:
+        _need_session(session)
+        text, session = call_model(prompt.trend_json_only_prompt(), session)
+        found = extract_trends(text)
+    if found is None:
+        raise RunError("the model returned no trends")
+
+    def problems_of(candidates: list) -> list[list[str]]:
+        logs = {k: checker.trusted_log(query.read_log(run.directory), run.snap, run.flags) for k, run in by_k.items()}
+        out = []
+        for t in candidates:
+            try:
+                out.append(checker.check_trend(t, by_k, logs, book.themes, n))
+            except Exception as error:      # noqa: BLE001 - a trend the checker cannot read fails; the run goes on
+                out.append([f"the checker could not read this trend: {type(error).__name__}"])
+        return out
+
+    trends_ = list(found)
+    verdicts = problems_of(trends_)
+    failed = [(i, t if isinstance(t, dict) else {}, p) for i, (t, p) in enumerate(zip(trends_, verdicts)) if p]
+    dropped = []
+    if failed:
+        _need_session(session)
+        text, session = call_model(prompt.trend_repair_prompt(failed), session)
+        returned = [t for t in (extract_trends(text) or []) if isinstance(t, dict)]
+        fixes = {int(t["index"]): t for t in returned if re.fullmatch(r"[0-9]+", str(t.get("index")))}
+        if not fixes and len(returned) == len(failed):
+            fixes = {i: t for (i, _, _), t in zip(failed, returned)}
+        offered = [fixes.get(i) for i, _, _ in failed]
+        again = iter(problems_of([f for f in offered if f is not None]))
+        for (i, original, problems), fix in zip(failed, offered):
+            fix_problems = next(again) if fix is not None else None
+            if fix is not None and not fix_problems:
+                trends_[i] = fix
+            else:
+                trends_[i] = None
+                dropped.append({"title": (fix or original).get("title"), "problems": fix_problems or problems})
+
+    kept, count = [], {polarity: 0 for polarity in TREND_CAPS}
+    for t in trends_:
+        if t is None or count[t["polarity"]] >= TREND_CAPS[t["polarity"]]:
+            continue
+        count[t["polarity"]] += 1
+        item = {k: t[k].strip() if isinstance(t.get(k), str) else t.get(k) for k in _TREND_STORED}
+        if t["polarity"] == "changed":
+            item.update(direction=t.get("direction"), measure=t.get("measure"), measure_values=t.get("measure_values"))
+        item["instances"] = [
+            {**{k: v for k, v in inst.items() if k in ("round", "t", "t1", "caption", "evidence")},
+             "match_uuid": by_k[inst["match"]].uuid} for inst in t["instances"]]
+        kept.append(item)
+    payload = {"kind": "cross_match", "playbook_version": book.version, "model": str(model_name)[:64],
+               "matches": [run.uuid for run in runs], "data_gaps": {run.uuid: gaps for run, gaps in _gaps(runs, brief)},
+               "dropped_points": len(dropped), "dropped": dropped, "points": kept}
+    refusal = "no trend could be stored; nothing to publish" if not kept else None
+    if kept:
+        try:
+            coach_service.validate_trend_payload(payload)
+        except coach_service.ReportError as error:
+            refusal = f"the checked report cannot be stored: {error}"
+    if refusal:
+        refused = Path(run_dir) / REFUSED_PAYLOAD
+        refused.write_text(json.dumps(payload, indent=1), encoding="utf-8")
+        raise RunError(f"{refusal}; the payload is in {refused}")
+    return payload
+
+
+def _gaps(runs: list, brief: dict):
+    """Each match's data gaps, from the trend brief's digests."""
+    by_k = {d["match"]: d.get("data_gaps") for d in brief.get("matches", [])}
+    return [(run, by_k.get(run.k) or []) for run in runs]
+
+
 def _brief_with_flag_ids(snap, slot: int, run_dir: Path) -> tuple[dict, dict]:
     """The brief with each flag logged and given its id, and those flags by id as this process logged them:
     the checker trusts a flag entry only if it matches (checker.trusted_log)."""

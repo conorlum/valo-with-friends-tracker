@@ -214,3 +214,98 @@ def _how_to(match_uuid: str, report_ids: list[int]) -> list[str]:
 def json_only_prompt() -> str:
     return ("Your reply had no report. Reply now with one JSON object in the shape you were given and nothing else."
             f"\n\n{SHAPE}")
+
+
+TREND_COMMANDS = "\n".join(
+    [line.replace("./q ", "./q <k> ", 1) for line in COMMANDS.splitlines()]
+    + ["./q <k> round <n>                         that round's full brief entry for match <k>, ids included; it is "
+       "not evidence itself, cite the ids inside it"])
+
+TREND_SHAPE = """\
+{"trends": [
+  {"polarity": "good" | "improve" | "changed",
+   "direction": "better" | "worse"      (changed only),
+   "measure": "<a key of a match's counts>"      (changed only),
+   "theme": "<one theme from the list>",
+   "title": "<a few words>",
+   "body": "<two to four sentences, with: seen in K of N matches, M moments>",
+   "evidence": ["m1-q3", "m2-q3"]      (changed only: every match's counts_id),
+   "instances": [{"match": 2, "round": 7, "t": 41.5, "t1": 48.0, "caption": "<one line>", "evidence": ["m2-q9"]}]}
+]}"""
+
+_TASK_HEADING = "# What you are doing"
+
+
+def playbook_without_task(text: str) -> str:
+    """The playbook with its `# What you are doing` section removed (the trend task replaces it)."""
+    lines = text.splitlines(keepends=True)
+    start = next((i for i, line in enumerate(lines) if line.rstrip() == _TASK_HEADING), None)
+    if start is None:
+        raise ValueError(f"the playbook has no '{_TASK_HEADING}' section; the trend prompt cannot replace it")
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("# ")), len(lines))
+    return "".join(lines[:start] + lines[end:])
+
+
+def trend_prompt(book, brief: dict, n: int) -> str:
+    return f"""{playbook_without_task(book.text)}
+
+# The trend task
+
+This is a report across {n} matches of one player, numbered 1 (oldest) to {n} (newest): {", ".join(f"match {k}" for k in range(1, n + 1))}. Find what the player does
+across them: up to 3 "improve" trends and up to 3 "good" trends, each seen in at least 3 matches, and 0 to 2
+"changed" trends (better or worse from the older to the newer matches), each citing every match's counts.
+Fewer is better than a trend that isn't there. Write "seen in K of {n} matches, M moments" in the body, with K the
+matches the trend has a moment in and M its moments. Every instance is a moment like a single-match point's, in one
+match, and is checked the same way. The "hints" in the brief are earlier single-match reports, not evidence: check
+them yourself. A hint marked judged_wrong was judged wrong by a reader, so don't repeat it unchecked.
+
+The trend shape below overrides the playbook's rule 9 ("Always return three points on each side") and any other
+count of points per side. Every other rule in the playbook applies to each trend and to each of its moments.
+
+# Themes
+
+A trend's theme must be one of: {", ".join(book.themes)}
+
+# The query command
+
+Run it from the current directory, one call per command, with no pipes or redirection. Start each with ./q and a
+match number <k> from 1 to {n}. Times are seconds into the round (41.5, not 0:41) and rounds are whole numbers. A
+player is a name, a name without its tag, or a slot number. Opponents are named by their agent ("the enemy Neon"):
+write them that way, never by any other name. Every answer is JSON with an "id"; cite it as m<k>- followed by the
+id, for the match <k> you asked about (m2-q9 is the answer q9 of match 2). An answer with "error" is not evidence.
+An answer with "available": false means the data is missing for that round. Evidence for an instance must come from
+that instance's own match and round. Every answer is recomputed when your report is checked, so only real answers
+count. Use no other tool and read no file.
+
+{TREND_COMMANDS}
+
+Each flag, util fact, fight, ranked row and each match's "counts_id" in the brief already has an id you may cite, in
+the m<k>- form. Figures, areas, guns and sight are checked as for a single match: a figure with "m" or "s" must be
+in an answer you cite for that instance, a named area must be grounded by a cited answer, and in an improve trend an
+enemy's distance or place counts only while the player's side could see them.
+
+# The brief
+
+{json.dumps(brief, separators=(",", ":"))}
+
+# What to return
+
+When you have checked your trends, reply with one JSON object and nothing else, in this shape. "t" is the moment in
+the round; "t1" is optional and ends a span.
+
+{TREND_SHAPE}
+"""
+
+
+def trend_repair_prompt(failed: list[tuple[int, dict, list[str]]]) -> str:
+    """One follow-up: fix each trend that failed the check, keeping its index."""
+    blocks = [json.dumps({"index": index, "title": trend.get("title"), "problems": problems}, indent=1)
+              for index, trend, problems in failed]
+    return ("These trends did not pass the evidence check. Fix each one using query answers (ask more if you need "
+            "to), and keep it in the report: return it with its original \"index\" added.\n\n" + "\n".join(blocks)
+            + "\n\nReply with one JSON object {\"trends\": [...]} holding only the fixed trends, and nothing else.")
+
+
+def trend_json_only_prompt() -> str:
+    return ("Your reply had no report. Reply now with one JSON object in the shape you were given and nothing else."
+            f"\n\n{TREND_SHAPE}")
