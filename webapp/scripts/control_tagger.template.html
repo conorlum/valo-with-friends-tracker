@@ -338,6 +338,10 @@
         <button id="chokeDelete" disabled>Delete <kbd>Del</kbd></button>
       </div>
       <div class="row">
+        <label for="chokeSite">Entrance of site</label>
+        <select id="chokeSite" aria-label="Choke site" disabled></select>
+      </div>
+      <div class="row">
         <button id="chokeMake" disabled>Make choke from painted cells</button>
         <button id="chokeClear" disabled>Clear painted</button>
       </div>
@@ -347,7 +351,8 @@
         the brush; <b>Make choke</b> turns them into a new choke named by its number. Edited chokes become hand
         chokes, and a deleted one stays as a tombstone, so re-detection (<code>scripts/build_chokes.py</code>)
         never brings them back. <b>Export chokes</b> downloads this map's <code>&lt;Map&gt;.chokes.json</code>:
-        copy it over <code>app/static/data/control/&lt;Map&gt;.chokes.json</code>. Renaming changes no fingerprint.
+        copy it over <code>app/static/data/control/&lt;Map&gt;.chokes.json</code>. Renaming changes no fingerprint,
+        and neither does picking the site a choke is an entrance of.
         Adding, moving or deleting a choke makes that map's timing-gap rows stale once the copied file is in
         place, until <code>scripts/compute_control.py</code> recomputes them (from the tick cache, quickly, when
         it is there).</p>
@@ -623,8 +628,9 @@
       });
       sx /= c.cells.length; sy /= c.cells.length;
       ctx.save(); ctx.translate(sx, sy); ctx.rotate(-turns() * Math.PI / 2);
-      ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0,0,0,0.85)"; ctx.strokeText(c.name, 0, -12);
-      ctx.fillStyle = sel ? "#ffffff" : "#ffcf99"; ctx.fillText(c.name, 0, -12);
+      var label = c.site ? c.name + " " + c.site : c.name;
+      ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0,0,0,0.85)"; ctx.strokeText(label, 0, -12);
+      ctx.fillStyle = sel ? "#ffffff" : "#ffcf99"; ctx.fillText(label, 0, -12);
       ctx.restore();
     });
   }
@@ -644,6 +650,15 @@
       " cells, " + (c.source === "hand" ? "hand" : "detected") : "Chokes tool: click a choke on the map to select it.";
     if (document.activeElement !== $("chokeName")) $("chokeName").value = c ? c.name : "";
     $("chokeName").disabled = $("chokeRename").disabled = $("chokeDelete").disabled = !c;
+    var sel = $("chokeSite"), sites = DATA.maps[state.map].sites || [];
+    if (sel.dataset.map !== state.map) {
+      sel.dataset.map = state.map;
+      sel.innerHTML = "<option value=\"\">not an entrance</option>" + sites.map(function (s) {
+        return "<option value=\"" + s + "\">Site " + s + "</option>";
+      }).join("");
+    }
+    sel.value = c && c.site && sites.indexOf(c.site) >= 0 ? c.site : "";
+    sel.disabled = !c;
     var n = 0;
     for (var i = 0; i < pending.length; i++) n += pending[i];
     $("chokeMake").disabled = $("chokeClear").disabled = !n;
@@ -657,7 +672,7 @@
     var renamed = !stale && JSON.stringify(cs.chokes) !== JSON.stringify(base.chokes);
     $("chokeFresh").innerHTML = stale ? "<b class=\"bad\">Changed cells or chokes:</b> once copied, this export makes " +
       state.map + "'s timing gaps stale until <code>scripts/compute_control.py</code> recomputes them."
-      : renamed ? "<b class=\"ok\">Names only:</b> this export keeps every timing-gap row fresh." : "No choke edits on this map.";
+      : renamed ? "<b class=\"ok\">Names and sites only:</b> this export keeps every timing-gap row fresh." : "No choke edits on this map.";
   }
 
   function setChokes(next) {
@@ -672,6 +687,11 @@
     if (!name) return;
     var cs = mapChokes();
     setChokes({ chokes: T.rename(cs.chokes, state.choke, name), nextId: cs.nextId });
+  }
+  function chokeSite() {
+    if (!state.choke) return;
+    var cs = mapChokes();
+    setChokes({ chokes: T.setSite(cs.chokes, state.choke, $("chokeSite").value || null), nextId: cs.nextId });
   }
   function chokeDelete() {
     if (!state.choke) return;
@@ -939,6 +959,7 @@
   $("showChokes").addEventListener("change", paintOverlay);
   $("chokeRename").addEventListener("click", chokeRename);
   $("chokeName").addEventListener("keydown", function (e) { if (e.key === "Enter") { chokeRename(); this.blur(); } });
+  $("chokeSite").addEventListener("change", chokeSite);
   $("chokeDelete").addEventListener("click", chokeDelete);
   $("chokeMake").addEventListener("click", chokeMake);
   $("chokeClear").addEventListener("click", function () { pending = new Uint8Array(G * G); paintOverlay(); showChoke(); });

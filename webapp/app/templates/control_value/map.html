@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+
+{% block title %}Control value on {{ map_name }} - {{ site_name }}{% endblock %}
+
+{% block content %}
+<style>
+  .cv-wrap { position: relative; width: min(100%, 40rem); margin: 0.5rem 0; }
+  .cv-canvas { display: block; width: 100%; height: auto; aspect-ratio: 1 / 1; background: var(--surface); }
+  .cv-tip { position: absolute; pointer-events: none; background: var(--surface); color: var(--ink); border: 1px solid var(--border-strong); padding: 0.2rem 0.4rem; font-size: 0.85rem; border-radius: 3px; white-space: nowrap; }
+  .cv-slider { display: flex; align-items: center; gap: 0.75rem; margin: 0.5rem 0; }
+  .cv-slider input { flex: 1; max-width: 28rem; }
+  .cv-key { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; font-size: 0.85rem; margin: 0.25rem 0; }
+  .cv-key span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; margin-right: 0.3rem; vertical-align: middle; border: 1px solid var(--border-strong); }
+  .cv-key .good::before { background: var(--good); }
+  .cv-key .bad::before { background: var(--critical); }
+  .cv-key .grey::before { background: var(--ink-muted); }
+  .cv-key .softgood::before { background: var(--good); opacity: 0.35; }
+  .cv-key .softbad::before { background: var(--critical); opacity: 0.35; }
+  .cv-key .faint::before { background: var(--ink-muted); opacity: 0.25; }
+  a.tab-btn { text-decoration: none; }
+  a.tab-btn.active { background: var(--ink); border-color: var(--ink); color: var(--surface); }
+  .cv-key .none::before { background: repeating-linear-gradient(45deg, var(--ink-muted) 0 2px, transparent 2px 5px); }
+  .cv-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+  .cv-table th, .cv-table td { text-align: left; padding: 0.25rem 0.5rem; border-bottom: 1px solid var(--border-strong); }
+  .cv-pos { color: var(--good); font-weight: 600; }
+  .cv-neg { color: var(--critical); font-weight: 600; }
+  .cv-grey { color: var(--ink-muted); }
+  @media (max-width: 640px) { .cv-table { display: block; overflow-x: auto; } }
+</style>
+<h1>Control value on {{ map_name }}</h1>
+<p class="page-meta"><a href="{{ links.index }}">All maps</a></p>
+<p class="page-meta">A value is the change in round-win chance, in points, that goes with a side holding that ground, from replays.</p>
+<p class="page-meta" data-caveat>{{ caveat }}</p>
+{% if updating %}<p class="page-meta" data-updating>{{ updating_note }}</p>{% endif %}
+
+{% if not has_build %}
+<div class="card"><p>no build yet</p></div>
+{% else %}
+<p class="page-meta">Built from {{ meta.rounds }} rounds in {{ meta.matches }} matches (n). Left out: {{ meta.left_out_uncovered }} rounds from matches the win model did not cover, {{ meta.left_out_no_winner }} rounds with no winner.</p>
+<p class="page-meta" data-map-check{% if not map_check %} hidden{% endif %}>{% if map_check %}Map check: {{ map_check }}. Nothing is hidden.{% endif %}</p>
+
+<div class="tab-row">
+  {% for s in ("attack", "defense") %}<a class="tab-btn{% if side == s %} active{% endif %}" data-side="{{ s }}" href="{{ links.sides[s] }}">{{ s | capitalize }}</a>{% endfor %}
+</div>
+<div class="tab-row">
+  <a class="tab-btn{% if view == 'cells' %} active{% endif %}" data-view="cells" href="{{ links.views.cells }}">Cells</a>
+  <a class="tab-btn{% if view == 'areas' %} active{% endif %}" data-view="areas" href="{{ links.views.areas }}">Areas</a>
+  <a class="tab-btn{% if view == 'contested' %} active{% endif %}" data-view="contested" href="{{ links.views.contested }}">Contested</a>
+</div>
+<div class="cv-slider">
+  <label for="cv-window">Window</label>
+  <input id="cv-window" type="range" min="0" max="{{ windows | length - 1 }}" step="1" value="{{ window_index }}" aria-label="Time window">
+  <span id="cv-window-label" data-window-label>{{ windows[window_index].label }}</span>
+</div>
+<noscript><div class="tab-row">{% for w in windows %}<a class="tab-btn{% if w.key == window %} active{% endif %}" href="{{ links.windows[w.key] }}">{{ w.label }}</a>{% endfor %}</div></noscript>
+
+<div class="cv-wrap">
+  <canvas id="cv-canvas" class="cv-canvas" width="640" height="640" role="img" aria-label="{{ map_name }} control value map"
+          data-cells-url="{{ cells_url }}" data-image="{{ image }}" data-turns="{{ turns }}" data-side="{{ side }}"
+          data-view="{{ view }}" data-window="{{ window }}" data-full-strength="15"
+          data-windows='{{ windows | map(attribute="key") | list | tojson }}'
+          data-labels='{{ windows | map(attribute="label") | list | tojson }}'></canvas>
+  <div class="cv-tip" id="cv-tip" hidden></div>
+</div>
+<div class="cv-key" aria-label="Key">
+  <span class="good">positive, full strength at +15 points</span>
+  <span class="bad">negative, full strength at -15 points</span>
+  <span class="softgood">light: +5 points or more, not proven yet</span>
+  <span class="softbad">light: -5 points or less, not proven yet</span>
+  <span class="grey">not clear yet</span>
+  <span class="faint">no gain for this area</span>
+  <span class="none">data doesn't support this yet</span>
+</div>
+
+<div class="card">
+  <table class="cv-table" id="cv-table">
+    <thead><tr>
+      <th>Area</th><th>Value (points)</th><th>95% interval</th><th>n</th><th>Verdict</th><th>Contested share</th><th>Contests (whole round)</th>
+      {% if logged_in %}<th>Us vs what matters</th>{% endif %}
+    </tr></thead>
+    <tbody>
+      {% for r in rows %}
+      <tr data-area="{{ r.name }}" data-label="{{ r.label_key }}">
+        <td>{{ r.name }}</td>
+        <td{% if r.label_key == 'value' %} class="{{ 'cv-pos' if r.num >= 0 else 'cv-neg' }}"{% else %} class="cv-grey"{% endif %}>{{ r.value }}</td>
+        <td>{{ r.interval }}</td>
+        <td>{{ r.n }}</td>
+        <td>{{ r.label }}</td>
+        <td>{{ r.contested }}</td>
+        <td>{{ r.contest or "-" }}</td>
+        {% if logged_in %}<td data-usage>{{ r.usage }}</td>{% endif %}
+      </tr>
+      {% else %}
+      <tr><td colspan="8">No areas in this window.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<script src="/static/js/control_value.js?v={{ static_version() }}"></script>
+{% endif %}
+{% endblock %}

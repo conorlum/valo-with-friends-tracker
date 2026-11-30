@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     map_pool_auto: bool = False
     # Daily playable-agent support check, enabled by AGENT_CHECK_AUTO and always off in demo mode.
     agent_check_auto: bool = False
+    # The map control value loop (app/services/control_value_sweep.py), enabled by CONTROL_VALUE_AUTO and always off
+    # in demo mode.
+    control_value_auto: bool = False
     # The operator's secret for /admin/replays/* (app/routers/replay_admin.py: deleting a match on
     # request, reparsing from the .vrf archive). Unset: those routes 404. Set in the Render dashboard
     # only (`sync: false`), never in the repo, and never the friends' upload code.

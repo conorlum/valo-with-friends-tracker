@@ -63,7 +63,6 @@ import os
 import sys
 import tempfile
 from collections import defaultdict
-from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -122,7 +121,7 @@ def map_data(name: str, entry: dict, lines: list) -> dict:
 def choke_data(name: str, asset_dir: Path = choke_assets.ASSET_DIR) -> dict:
     """The map's `<Map>.chokes.json` as the page edits it: {"chokes": [...], "next_id"} (none: an empty list)."""
     chokes = choke_assets.load(name, asset_dir) or []
-    return {"chokes": [asdict(c) for c in chokes], "next_id": choke_assets.load_next_id(name, asset_dir)}
+    return {"chokes": [choke_assets.as_dict(c) for c in chokes], "next_id": choke_assets.load_next_id(name, asset_dir)}
 
 
 def _height_asset(name: str, asset_dir: Path, heights_dir: Path | None) -> hc.HeightAsset | None:
@@ -252,6 +251,7 @@ def build(tags: dict, lines_by_map: dict, names: list[str] | None = None, starts
     for name in maps:
         maps[name]["rotation"] = quarter_turns(name)
         maps[name]["chokes"] = choke_data(name)
+        maps[name]["sites"] = sorted({c["super"] for c in areas.callouts(name) if c["name"].endswith(" Site")})
     for name, rows in (starts or {}).items():
         if name in maps:   # [1 attack | 0 defense, x px, y px]
             maps[name]["starts"] = [[1 if side == "attack" else 0, round(x, 1), round(y, 1)] for side, x, y in rows]

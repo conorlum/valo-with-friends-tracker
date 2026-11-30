@@ -52,7 +52,11 @@ PAGE_ROUTES = {
     "/admin/replays/archive/{match_uuid}.vrf": "not_page",
     "/admin/replays/refused": "not_page",
     "/admin/replays/reparse/status": "not_page",
+    "/admin/replays/search": "not_page",
     "/admin/replays/uploads/{upload_id}": "not_page",
+    "/control-value": "page",
+    "/control-value/{map_name}": "page",
+    "/control-value/{map_name}/cells.json": "not_page",
     "/friends": "page",
     "/gaps": "page",
     "/gaps/{map_name}": "page",
@@ -69,7 +73,10 @@ PAGE_ROUTES = {
     "/players": "page",
     "/players/{display_name}": "page",
     "/players/{display_name}/career": "not_page",
+    "/players/{display_name}/coach": "page",
+    "/players/{display_name}/coach/prompt": "not_page",
     "/players/{display_name}/postplant": "not_page",
+    "/players/{display_name}/aim": "not_page",
     "/players/{display_name}/recent-matches": "not_page",
     "/replays": "page",
     "/replays/areas/{map_name}.json": "not_page",
@@ -102,6 +109,8 @@ PAGE_ROUTES = {
     "/stats/all": "not_page",
     "/stats/friends/career": "not_page",
     "/stats/map-control": "not_page",
+    "/stats/aim": "not_page",
+    "/stats/ults": "not_page",
     "/util": "page",
 }
 
@@ -806,7 +815,7 @@ CACHE_FALLBACK_KEYS = frozenset({
 RECORDED_KINDS = frozenset({
     "page_error", "loop_failed", "util_build_failed", "cache_fallback", "worker_overrun", "worker_refused",
     "slow_page", "warm_vanished", "map_layout_walls", "agent_unsupported", "trip_too_long", "forced_deploy",
-    "held_ability_unnamed",
+    "held_ability_unnamed", "search_index_failed",
 })
 KNOWN_KINDS = RECORDED_KINDS | frozenset({
     # checked (read live when the card is computed)

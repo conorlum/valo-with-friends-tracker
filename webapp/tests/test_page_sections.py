@@ -72,6 +72,7 @@ EXPECTED = {
         "{{ form_title }}": 1,
     },
     "stats/detail.html": {
+        "Aim": 2,
         "Attack vs. defense win rate by map": 2,
         "Buying after a pistol win": 2,
         "Force buy vs. full save": 2,
@@ -81,6 +82,7 @@ EXPECTED = {
         "Match win rate by pistol/round outcome combo": 2,
         "Match win rate by rounds reached": 2,
         "Round-win momentum": 2,
+        "Ults": 2,
         "{{ pistol_card_title }}": 2,
     },
 }

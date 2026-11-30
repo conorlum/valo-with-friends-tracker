@@ -151,7 +151,7 @@ tests = [
   "tests/test_halftime_conversion_stats.py", "tests/test_map_side_stats.py", "tests/test_round_streak_stats.py",
   "tests/test_score_reached_stats.py", "tests/test_round_combo_stats.py", "tests/test_eco_followup.py",
   "tests/test_enemy_at_11_response.py", "tests/test_map_control_card.py", "tests/test_map_streaks.py",
-  "tests/test_match_streaks.py",
+  "tests/test_match_streaks.py", "tests/test_ults_card.py",
 ]
 guards = [
   "app/services/site_stats*.py", "app/services/viewer_site_stats_cache.py", "app/services/*_stats.py",
@@ -208,6 +208,13 @@ guards = ["tests/replays/layout_golden.py", "tests/fixtures/control/layout_golde
           "app/replays/layouts.py", "app/replays/height_inputs.py", "app/services/layout_walls.py", "app/static/data/layouts.json", "scripts/map_layout*.py", "../replay_tasks/tasks.py",
           "../replay_worker/server.py", "../replay_worker/control_cache.py"]
 
+[search]
+about = "Replay search: the filter parser and the one pure matcher that decides every hit."
+tests = ["tests/search/test_search_*.py"]
+guards = ["app/search/**", "app/models/replay_search.py", "app/services/replay_search_index.py", "app/services/replay_search_sweep.py",
+          "app/services/replay_search.py", "scripts/replay_search.py", "app/routers/replay_admin.py",
+          "alembic/versions/0040_replay_moment_index.py"]
+
 [browser]
 about = "Real browser journeys (Playwright, network blocked): fragments, event wiring, the replay canvas. Needs a browser installed."
 tests = ["tests/browser/**/test_*.py"]
@@ -220,9 +227,10 @@ about = "The AI coach: snapshot, brief, prompt, checker, runner, storage, the co
 tests = ["tests/coach/test_*.py", "tests/test_coach_journey.py", "tests/replays/test_destroyed_devices.py"]
 guards = [
   "app/coach/**", "app/routers/coach.py", "app/services/coach.py", "app/services/enemy_names.py", "app/models/coach.py",
-  "app/templates/replays/_coach*.html", "app/static/js/coach.js", "app/static/data/callouts.json", "coach/**",
+  "app/templates/replays/_coach*.html", "app/templates/coach/**", "app/static/js/coach.js", "app/static/data/callouts.json", "coach/**",
   "scripts/coach*", "app/replays/control_reasons.py", "app/replays/destroyed.py",
   "scripts/area_pins.py", "scripts/areas_files.py", "tests/coach/data/area_cases.json", "alembic/versions/0033_coach_feedback_area.py",
+  "alembic/versions/0042_coach_trends.py",
 ]
 
 [critical-util]
@@ -240,6 +248,14 @@ about = "Post-plant samples, physical spike lines and pure area/player figures o
 tests = ["tests/postplant/*.py"]
 guards = ["app/postplant/**", "app/models/replay_postplant.py", "alembic/versions/0038_replay_round_postplant.py", "app/services/postplant_stats.py", "app/services/postplant_page.py", "app/templates/plants/postplant.html", "app/templates/players/_postplant.html"]
 
+[control-value]
+about = "Map control value: kept ground, round records, the values build, the loop and /control-value."
+tests = ["tests/controlvalue/*.py"]
+guards = ["app/models/control_value.py", "alembic/versions/0041_control_value.py", "app/controlvalue/**",
+          "app/services/control_value_store.py", "app/services/control_value_sweep.py",
+          "app/routers/control_value.py", "app/templates/control_value/*.html", "app/static/js/control_value.js",
+          "scripts/control_value.py"]
+
 [highlights]
 about = "Replay highlights: ladder, clutch lives, kill windows, fight/util swings, DB inputs and routes."
 tests = ["tests/test_highlights_finder.py", "tests/replays/test_highlights_routes.py", "tests/replays/test_highlights_tab.py",
@@ -250,7 +266,7 @@ guards = ["app/services/highlights.py", "app/static/js/highlights.js","app/route
 [critical-moments]
 about = "Critical Moments: fights, trades, sight and util tags on toy rounds, a golden real round, the moments.json endpoint and tab."
 tests = ["tests/moments/test_*.py", "tests/replays/test_moments_*.py", "tests/replays/test_replay_moments.py"]
-guards = ["app/moments/**", "app/services/replay_moments.py", "app/static/js/moments.js", "app/replays/control_reasons.py", "app/replays/destroyed.py", "scripts/peek_probe.py", "scripts/peek_page.js"]
+guards = ["app/moments/**", "app/services/replay_moments.py", "app/services/replay_aim.py", "app/services/aim_stats.py", "app/static/js/moments.js", "app/replays/control_reasons.py", "app/replays/destroyed.py", "scripts/peek_probe.py", "scripts/peek_page.js", "scripts/crosshair_report.py"]
 
 # ---------------------------------------------------------------------------------------------------- Replays
 
@@ -432,6 +448,23 @@ guards = [
 about = "Offline clutch research: situation windows, measures, statistics, private exports and the cache-only CLI."
 tests = ["tests/research/test_clutch_*.py"]
 guards = ["scripts/clutch_*.py"]
+
+[momentum-research]
+about = "Offline momentum research: player-round rows, events and windows, and the statistics built on them."
+tests = ["tests/research/test_momentum_*.py"]
+guards = ["scripts/momentum_*.py"]
+
+[execute-research]
+about = "Offline execute-timing research: take detection, measures, statistics, the check page and the cache-only CLI."
+tests = ["tests/research/test_execute_*.py"]
+guards = ["scripts/execute_*.py", "scripts/execute_page.js"]
+
+[spacing-research]
+about = "Offline spacing research: deaths classed by whether a teammate could have traded, with reach, disabled and reasons."
+tests = ["tests/research/test_spacing_*.py"]
+guards = ["scripts/spacing*.py", "scripts/spacing_regions.json",
+          "scripts/spacing_label.template.html",
+          "scripts/clutch_measures.py", "scripts/clutch_stats.py", "scripts/clutch_review.py"]
 
 [test-harness]
 about = "The test machinery: lane selection and required prerequisites, the Postgres guard, the architecture and golden checks, this catalog."

@@ -10,9 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "replays"))
 from test_gap_patterns import TABLES, make_replay, players  # noqa: E402  (the replay tests' builders)
 
 from app.db import Base  # noqa: E402
-from app.models.coach import CoachFeedback, CoachNote, CoachPoint, CoachReport  # noqa: E402
+from app.models.coach import CoachFeedback, CoachNote, CoachPoint, CoachReport, CoachReportMatch  # noqa: E402
 
-COACH_TABLES = [CoachReport.__table__, CoachPoint.__table__, CoachFeedback.__table__, CoachNote.__table__]
+COACH_TABLES = [CoachReport.__table__, CoachPoint.__table__, CoachFeedback.__table__, CoachNote.__table__,
+                CoachReportMatch.__table__]
 
 
 @pytest.fixture

@@ -18,6 +18,7 @@
   {% endif %}
   {% endif %}
 </h1>
+{% if has_coach_trends %}<p><a href="/players/{{ page_player.display_name | urlencode }}/coach">Coach trends</a></p>{% endif %}
 
 {% if account_members %}
 <div class="scope-toggle account-toggle">
@@ -80,6 +81,11 @@
 {% if not demo_mode %}
 <div id="postplant-section"
      hx-get="/players/{{ page_player.display_name | urlencode }}/postplant{{ view_query }}"
+     hx-trigger="load delay:1s"
+     hx-swap="innerHTML"></div>
+
+<div id="aim-section"
+     hx-get="/players/{{ page_player.display_name | urlencode }}/aim{{ view_query }}"
      hx-trigger="load delay:1s"
      hx-swap="innerHTML"></div>
 {% endif %}

@@ -167,6 +167,7 @@ to every moment in the replay (`docs/superpowers/specs/2026-10-12-ai-coach-desig
   (`snapshot.hide_enemy_names`), the coach page swaps any left in stored text, and the moments payload names the
   team without the friends (by friendships; both teams on a tie) by agent.
 - Named areas come from `app/static/data/callouts.json` (`scripts/fetch_callouts.py`; re-run when a map is added).
+- `coach-trends "A#1"` (`scripts/coach_trends.ps1`, `-Matches 5..10`, `-DryRun`, `-PromptOnly`) writes a trend report across the player's N newest matches that have a linked replay and a single-match report (fewer than N refuses the whole batch). It publishes up to 3 `improve`, up to 3 `good` and 0 to 2 `changed` (better or worse) trends; a trend that still fails the checker after one repair is dropped and counted, never published unchecked. `-StorePayload <path>` stores a payload an earlier run wrote (a failed store or a reviewed dry run) for one player, with no model call. The page is `/players/<display_name>/coach`.
 
 ### Critical Util
 
@@ -293,6 +294,23 @@ and attaches `ValoUploader.exe` + `.sha256` (no binary in git); self-update read
 retries after 1, 2, 4, 8, then every 14 days; a match deleted on request (the status route adds `deleted: true`) is
 never re-sent; bumping `RETRY_GENERATION` (with `__version__`, then tag) makes every app re-send what failed once.
 
+### Crosshair placement
+
+Where a player's crosshair was when an enemy came into view, and how fast it reached the enemy. Never on the demo.
+
+- The `yq` channel (CONDENSE_REVISION 34): the native 16-bit minimap yaw beside the whole-degree `yaw`; arena
+  segments carry none; read through `format.fine_yaw_deg`.
+- The worker's `app/moments/aim.py` `round_aim` runs inside `fights.round_moments` (moments v2, `GAPS_REVISION` 10, shared with the ult points and orbs);
+  an aim error leaves the fights. Rows go to `replay_aim_events` (migration 0039) from
+  `replay_gaps_store.store_gaps` under the gap run's keys, and the site reads them only through
+  `app/services/replay_aim.py` `current_events` (current rows, freshness decided once per round).
+- `app/services/aim_stats.py` aggregates them. The on-target rule `ON_RULE` is a site constant over the stored
+  ladder `AIM_LADDER_DEG`, so changing it needs no recompute. A distance of 0.0 (stored to one decimal) counts as the
+  widest ladder value.
+- Pages: `/players/{name}/aim`, `/stats/aim`, and the Critical Moments duel line. `scripts/crosshair_report.py
+  events | predict` checks them against live public replays.
+- The web app must not import `app.moments.aim` or `app.moments.peeks` (they pull in the control engine).
+
 ### Plant spots
 
 Where attackers plant on each map and how those rounds go. `/plants` and `/plants/<map>` (`app/routers/plants.py`,
@@ -360,6 +378,31 @@ Everyone or Friends, Hold or Retake, filtered by layout, site and named plant sp
 - `/players/{display_name}/postplant` is a fragment loaded after the player page, honouring `?accounts=all`
   and `?filter=`. A side shows only with >= 20 replay post-plants; per map/site/side rows show from 8.
 - After merge, once the gap re-run has caught up, open `/plants/Sunset/postplant` and a tracked player's page.
+
+### Map control value
+
+What holding ground (cells, then named areas) is worth in round-win points, from replays, with intervals and a
+minimum-n rule. The page is `/control-value` (maps with a build) and `/control-value/{map_name}` (cells, areas and
+contested views, a side, a window slider; `cells.json` beside it). It reads the stored build only and never condenses
+or builds; it 404s on the demo. The code is `app/controlvalue/` (pure: `rules.py`, `record.py`, `values.py`) and
+`app/services/control_value_store.py`.
+
+- Three tables (migration 0041): `replay_round_control_value` (one condensed record per replay round),
+  `control_value_builds` (one stored build per layout, with its corpus key) and `control_value_build_cells`
+  (that build's cell slices per side and window). The records come from the control rows, so a control recompute
+  makes them stale and the loop redoes them.
+- The loop (`app/services/control_value_sweep.py`) runs in the web process every 30 s after a 60 s delay: it condenses
+  up to 2 replays, then builds one layout whose corpus key moved and whose records have been quiet for 120 s. It
+  starts only when `CONTROL_VALUE_AUTO` is set (on in `render.yaml`) and never in demo mode. A layout is not rebuilt
+  while any linked replay on it has work outstanding (`incomplete_replays`: a stale or not-yet-computed control row, or
+  an ok, current one whose record is missing or stale; failed rows and replays control never touched don't count): the
+  stored build stays and the page shows the "updating" note. A plant is `effective_plant_time` (no phantom plants).
+- `scripts/control_value.py measure | status | show` is the owner's read-only command, run through
+  `scripts/with_friends_db.py --read-only`: `measure` condenses and builds in memory and writes a product file per
+  layout, `status` compares stored and current corpus keys, `show` prints a stored build's areas.
+- Bump `record.RULES_VERSION` on a rules edit (anything that changes what a record holds), and
+  `values.CALCULATION_VERSION` on a calculation edit (labels, ridge and bootstrap settings, minimum n). Nothing
+  pins either to the code yet, so the bump is on the editor.
 
 ### Running the webapp locally
 
