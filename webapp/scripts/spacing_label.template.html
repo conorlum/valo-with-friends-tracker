@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spacing labels</title>
+<style>
+body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; max-width: 760px; background: #fff; color: #111; }
+.card { border: 1px solid #bbb; border-radius: 6px; padding: 10px; margin: 10px 0; }
+.card.agree { border-color: #2a7a2a; }
+.card.disagree { border-color: #b32020; }
+.fig { color: #444; font-size: 12px; }
+button { padding: 4px 10px; margin-right: 6px; }
+button.on { font-weight: bold; text-decoration: underline; }
+input[type=text] { width: 60%; }
+</style>
+</head>
+<body>
+<h1>Spacing labels</h1>
+<p><button id="export" type="button">Export labels.json</button> <span id="count"></span></p>
+<div id="cards"></div>
+<script>
+const ITEMS = __ITEMS_JSON__;
+const state = {};
+const cards = document.getElementById("cards");
+function refresh() {
+  const n = Object.values(state).filter(s => s.agree !== null).length;
+  document.getElementById("count").textContent = n + " of " + ITEMS.length + " labelled";
+}
+ITEMS.forEach(function (item) {
+  state[item.key] = { agree: null, cls: item.computed, note: "" };
+  const card = document.createElement("div");
+  card.className = "card";
+  const who = Object.keys(item.labels).map(function (k) { return k + ": " + item.labels[k]; }).join(", ");
+  const figs = Object.keys(item.figures).map(function (k) {
+    return k + " " + (item.figures[k] === null ? "-" : item.figures[k]);
+  }).join(", ");
+  const head = document.createElement("div");
+  const link = document.createElement("a");
+  link.href = item.link; link.target = "_blank"; link.rel = "noopener";
+  link.textContent = item.kind + " round " + item.round + " t " + item.t;
+  head.appendChild(link);
+  head.appendChild(document.createTextNode(" | computed: " + item.computed + " | " + who));
+  const fig = document.createElement("div");
+  fig.className = "fig"; fig.textContent = figs;
+  const yes = document.createElement("button"); yes.type = "button"; yes.textContent = "Agree";
+  const no = document.createElement("button"); no.type = "button"; no.textContent = "Disagree";
+  const sel = document.createElement("select");
+  (item.options || [item.computed]).forEach(function (o) {
+    const opt = document.createElement("option"); opt.value = o; opt.textContent = o;
+    if (o === item.computed) opt.selected = true;
+    sel.appendChild(opt);
+  });
+  const note = document.createElement("input"); note.type = "text"; note.placeholder = "note";
+  function mark(agree) {
+    state[item.key].agree = agree;
+    if (agree) { sel.value = item.computed; state[item.key].cls = item.computed; }
+    yes.className = agree ? "on" : ""; no.className = agree ? "" : "on";
+    card.className = "card " + (agree ? "agree" : "disagree");
+    refresh();
+  }
+  yes.onclick = function () { mark(true); };
+  no.onclick = function () { mark(false); };
+  sel.onchange = function () { state[item.key].cls = sel.value; if (sel.value !== item.computed) mark(false); };
+  note.oninput = function () { state[item.key].note = note.value; };
+  [head, fig, yes, no, sel, note].forEach(function (el) { card.appendChild(el); });
+  cards.appendChild(card);
+});
+document.getElementById("export").onclick = function () {
+  const out = ITEMS.filter(function (i) { return state[i.key].agree !== null; }).map(function (i) {
+    const s = state[i.key];
+    return { key: i.key, agree: s.agree, "class": s.cls, note: s.note };
+  });
+  const blob = new Blob([JSON.stringify(out, null, 1)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = "labels.json";
+  document.body.appendChild(a); a.click(); a.remove();
+};
+refresh();
+</script>
+</body>
+</html>
