@@ -400,15 +400,18 @@ def mark_handled(db, report_id: int) -> int:
 
 
 def open_feedback(db) -> list[dict]:
-    rows = (db.query(CoachReport.id, Replay.match_uuid, Player.display_name, func.count(CoachFeedback.id))
+    rows = (db.query(CoachReport.id, Replay.match_uuid, Player.display_name, func.count(CoachFeedback.id),
+                     CoachReport.kind)
             .join(CoachPoint, CoachPoint.report_id == CoachReport.id)
             .join(CoachFeedback, CoachFeedback.point_id == CoachPoint.id)
             .join(Player, Player.id == CoachReport.player_id)
             .outerjoin(Replay, Replay.match_id == CoachReport.match_id)
             .filter(CoachFeedback.handled_at.is_(None))
-            .group_by(CoachReport.id, Replay.match_uuid, Player.display_name).order_by(CoachReport.id).all())
-    return [{"report_id": rid, "match_uuid": str(uuid).lower() if uuid else None, "player": name, "open": n}
-            for rid, uuid, name, n in rows]
+            .group_by(CoachReport.id, Replay.match_uuid, Player.display_name, CoachReport.kind)
+            .order_by(CoachReport.id).all())
+    return [{"report_id": rid, "match_uuid": str(uuid).lower() if uuid else None, "player": name, "open": n,
+             "kind": kind}
+            for rid, uuid, name, n, kind in rows]
 
 
 # ---- Trends: reports across several matches (migration 0039) -------------------------------------------------------

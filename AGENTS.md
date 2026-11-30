@@ -106,6 +106,7 @@ and show the last build with an "updating" note when it is stale or missing. The
 - From `webapp`, run `.\scripts\coach.ps1 <match uuid> "A#1","B#2"` to coach several named players. If you use a
   `coach` wrapper in your PowerShell profile, declare its `$Player` parameter as `[string[]]` to pass multiple names through.
 - A moment's **Area should be** correction stores the name and selected player (migration `0033`). Export the corrections as replay pins with `scripts/area_pins.py` through `scripts/with_friends_db.py --read-only`.
+- `coach-trends "A#1"` (`scripts/coach_trends.ps1`, `-Matches 5..10`, `-DryRun`, `-PromptOnly`) writes a trend report across the player's N newest matches that have a linked replay and a single-match report (fewer than N refuses the whole batch). It publishes up to 3 `improve`, up to 3 `good` and 0 to 2 `changed` (better or worse) trends; a trend that still fails the checker after one repair is dropped and counted, never published unchecked. The page is `/players/<display_name>/coach`.
 
 ### Site health
 
