@@ -1,7 +1,7 @@
 """replay moment index
 
-Revision ID: 0039
-Revises: 0038
+Revision ID: 0040
+Revises: 0039
 
 Replay search (docs/superpowers/specs): `replay_moment_index`, one row per moment of a linked replay (columns are the
 row contract's keys), and `replay_moment_index_state`, one row per replay naming the source key and index revision
@@ -13,8 +13,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0039"
-down_revision: Union[str, None] = "0038"
+revision: str = "0040"
+down_revision: Union[str, None] = "0039"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

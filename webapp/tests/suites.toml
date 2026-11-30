@@ -213,7 +213,7 @@ about = "Replay search: the filter parser and the one pure matcher that decides 
 tests = ["tests/search/test_search_*.py"]
 guards = ["app/search/**", "app/models/replay_search.py", "app/services/replay_search_index.py", "app/services/replay_search_sweep.py",
           "app/services/replay_search.py", "scripts/replay_search.py", "app/routers/replay_admin.py",
-          "alembic/versions/0039_replay_moment_index.py"]
+          "alembic/versions/0040_replay_moment_index.py"]
 
 [browser]
 about = "Real browser journeys (Playwright, network blocked): fragments, event wiring, the replay canvas. Needs a browser installed."
@@ -230,7 +230,7 @@ guards = [
   "app/templates/replays/_coach*.html", "app/templates/coach/**", "app/static/js/coach.js", "app/static/data/callouts.json", "coach/**",
   "scripts/coach*", "app/replays/control_reasons.py", "app/replays/destroyed.py",
   "scripts/area_pins.py", "scripts/areas_files.py", "tests/coach/data/area_cases.json", "alembic/versions/0033_coach_feedback_area.py",
-  "alembic/versions/0039_*.py",
+  "alembic/versions/0042_coach_trends.py",
 ]
 
 [critical-util]
@@ -251,7 +251,7 @@ guards = ["app/postplant/**", "app/models/replay_postplant.py", "alembic/version
 [control-value]
 about = "Map control value: kept ground, round records, the values build, the loop and /control-value."
 tests = ["tests/controlvalue/*.py"]
-guards = ["app/models/control_value.py", "alembic/versions/0039_control_value.py", "app/controlvalue/**",
+guards = ["app/models/control_value.py", "alembic/versions/0041_control_value.py", "app/controlvalue/**",
           "app/services/control_value_store.py", "app/services/control_value_sweep.py",
           "app/routers/control_value.py", "app/templates/control_value/*.html", "app/static/js/control_value.js",
           "scripts/control_value.py"]

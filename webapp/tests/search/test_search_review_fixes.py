@@ -71,7 +71,7 @@ def test_first_name_with_a_letter_decides_and_none_when_no_name_has_one():
 
 def test_the_column_is_wide_enough_in_the_model_and_the_migration():
     assert ReplayMomentIndex.__table__.c.ability_key.type.length == 16
-    source = (Path(__file__).resolve().parents[2] / "alembic" / "versions" / "0039_replay_moment_index.py"
+    source = (Path(__file__).resolve().parents[2] / "alembic" / "versions" / "0040_replay_moment_index.py"
               ).read_text(encoding="utf-8")
     assert 'sa.Column("ability_key", sa.String(length=16)' in source
 

@@ -20,7 +20,7 @@ class CoachReport(Base):
         CheckConstraint("kind IN ('match', 'cross_match', 'round')", name="ck_coach_reports_kind"),
         UniqueConstraint("match_id", "player_id", "kind", "version", name="uq_coach_reports_version"),
         Index("ix_coach_reports_player", "player_id"),
-        # A trend (match_id NULL) has no match to make its version unique, so one per player and kind (0039).
+        # A trend (match_id NULL) has no match to make its version unique, so one per player and kind (0042).
         Index("uq_coach_reports_cross_version", "player_id", "kind", "version", unique=True,
               postgresql_where=text("match_id IS NULL"), sqlite_where=text("match_id IS NULL")),
     )

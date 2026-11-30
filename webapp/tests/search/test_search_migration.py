@@ -1,4 +1,4 @@
-"""Migration 0039 (replay_moment_index): the revision chain and an up/down round trip on SQLite."""
+"""Migration 0040 (replay_moment_index): the revision chain and an up/down round trip on SQLite."""
 import importlib.util
 from pathlib import Path
 
@@ -12,8 +12,8 @@ WEBAPP = Path(__file__).resolve().parents[2]
 
 
 def load_migration():
-    path = WEBAPP / "alembic" / "versions" / "0039_replay_moment_index.py"
-    spec = importlib.util.spec_from_file_location("migration_0039", path)
+    path = WEBAPP / "alembic" / "versions" / "0040_replay_moment_index.py"
+    spec = importlib.util.spec_from_file_location("migration_0040", path)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
     return migration
@@ -21,7 +21,7 @@ def load_migration():
 
 def test_revision_chain():
     migration = load_migration()
-    assert (migration.revision, migration.down_revision) == ("0039", "0038")
+    assert (migration.revision, migration.down_revision) == ("0040", "0039")
 
 
 def test_up_and_down_on_sqlite():

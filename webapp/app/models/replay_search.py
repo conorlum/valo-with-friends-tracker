@@ -1,4 +1,4 @@
-"""The replay search index (migration 0039): one row per moment of a linked replay, columns = `app.search.match.ROW_KEYS`,
+"""The replay search index (migration 0040): one row per moment of a linked replay, columns = `app.search.match.ROW_KEYS`,
 and one state row per replay saying which source key and index revision its rows were built from. Written only by
 app/services/replay_search_index.py."""
 from datetime import datetime

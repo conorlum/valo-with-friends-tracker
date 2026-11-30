@@ -8,7 +8,7 @@ pytestmark = pytest.mark.postgres
 
 
 def test_coach_trends_migration_upgrades_enforces_and_downgrades(scratch_database):
-    command(scratch_database, "-m", "alembic", "upgrade", "0038")
+    command(scratch_database, "-m", "alembic", "upgrade", "0041")
     engine = create_engine(scratch_database)
     try:
         with engine.begin() as conn:
@@ -17,7 +17,7 @@ def test_coach_trends_migration_upgrades_enforces_and_downgrades(scratch_databas
             )).scalar_one()
             match = conn.execute(text(
                 "INSERT INTO matches (external_id, source, map_name, team1_rounds_won, team2_rounds_won, created_at) "
-                "VALUES ('migration-0039', 'SCRAPED', 'Sunset', 13, 8, now()) RETURNING id"
+                "VALUES ('migration-0042', 'SCRAPED', 'Sunset', 13, 8, now()) RETURNING id"
             )).scalar_one()
             report = conn.execute(text(
                 "INSERT INTO coach_reports (match_id, player_id, kind, version, playbook_version, model) "
@@ -28,7 +28,7 @@ def test_coach_trends_migration_upgrades_enforces_and_downgrades(scratch_databas
                 "VALUES (:report, 'good', 1, 'rotation', 'Rotate', 'Kept the lane', '[{\"round\": 1}]')"
             ), {"report": report})
 
-        command(scratch_database, "-m", "alembic", "upgrade", "0039")
+        command(scratch_database, "-m", "alembic", "upgrade", "0042")
         with engine.begin() as conn:
             assert conn.execute(text("SELECT polarity, direction, measure, measure_values FROM coach_points")).all() == [
                 ("good", None, None, None)]
@@ -55,11 +55,11 @@ def test_coach_trends_migration_upgrades_enforces_and_downgrades(scratch_databas
                 "VALUES (:r, 'changed', 2, 't', 't', 'b', '[]')"
             ), {"r": cross})
 
-        command(scratch_database, "-m", "alembic", "downgrade", "0038")
+        command(scratch_database, "-m", "alembic", "downgrade", "0041")
         with engine.connect() as conn:
             assert conn.execute(text("SELECT count(*) FROM coach_points")).scalar_one() == 1
             assert conn.execute(text("SELECT to_regclass('coach_report_matches')")).scalar_one() is None
 
-        command(scratch_database, "-m", "alembic", "upgrade", "0039")
+        command(scratch_database, "-m", "alembic", "upgrade", "0042")
     finally:
         engine.dispose()

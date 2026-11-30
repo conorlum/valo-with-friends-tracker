@@ -414,7 +414,7 @@ def open_feedback(db) -> list[dict]:
             for rid, uuid, name, n, kind in rows]
 
 
-# ---- Trends: reports across several matches (migration 0039) -------------------------------------------------------
+# ---- Trends: reports across several matches (migration 0042) -------------------------------------------------------
 
 def coached_replays(db, player_id: int, limit: int | None = None) -> list[dict]:
     """The player's matches that have a linked replay and a match report for them, newest first."""
@@ -444,7 +444,7 @@ def trend_hints(db, player_id: int, match_ids) -> dict[int, list[dict]]:
         if report is None:
             out[match_id] = []
             continue
-        # Only the columns used, so this runs on a database that is not yet at migration 0039.
+        # Only the columns used, so this runs on a database that is not yet at migration 0042.
         order = case((CoachPoint.polarity == "good", 0), else_=1)
         rows = (db.query(CoachPoint.id, CoachPoint.polarity, CoachPoint.theme, CoachPoint.title,
                          CoachPoint.instances)

@@ -1,13 +1,13 @@
 """Map control value: round records and the values build.
 
-Revision ID: 0039
-Revises: 0038
+Revision ID: 0041
+Revises: 0040
 """
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0039"
-down_revision = "0038"
+revision = "0041"
+down_revision = "0040"
 branch_labels = None
 depends_on = None
 
