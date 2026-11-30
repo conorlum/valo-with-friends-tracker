@@ -218,6 +218,59 @@ def test_hrefs_out_of_date_and_enemy_names(db):
     assert coach.has_trend_report(db, ids[1]) is False
 
 
+def _named_caption_report(db, unlink):
+    """A trend over five matches whose first moment's caption names an enemy of the first match; then the replays
+    at `unlink` (indexes) lose their link. Returns (ids, replays, the enemy's name)."""
+    ids, replays = build(db, 5)
+    from app.models import Player
+    name = db.get(Player, ids[7]).display_name
+    payload = trend_payload(replays)
+    payload["points"][0]["instances"][0]["caption"] = f"{name} was there"
+    payload["points"][0]["instances"][2]["caption"] = f"{name} again"
+    coach.store_trend_report(db, ids[0], [r.match_id for r in replays], payload)
+    for i in unlink:
+        replays[i].match_id = None
+    db.commit()
+    return ids, replays, name
+
+
+def test_an_unlinked_covered_match_keeps_its_scrub_and_its_map(db):
+    from app.models import Player
+    ids, replays, name = _named_caption_report(db, unlink=[0])
+    shown = coach.trend_page_data(db, db.get(Player, ids[0]), None)["report"]
+    first = shown["good"][0]["instances"][0]
+    assert first["caption"] == "The enemy Jett was there" and name not in first["caption"]
+    assert first["map"]
+    assert shown["good"][0]["instances"][2]["caption"] == "The enemy Jett again"
+    assert shown["matches"][0]["uuid"] == str(replays[0].match_uuid)       # the page still links it
+
+
+def test_two_unlinked_covered_matches_still_never_show_a_real_name(db):
+    from app.models import Player
+    ids, replays, name = _named_caption_report(db, unlink=[0, 2])
+    shown = coach.trend_page_data(db, db.get(Player, ids[0]), None)["report"]
+    for inst in shown["good"][0]["instances"]:
+        assert name not in inst["caption"]
+    assert shown["good"][0]["instances"][0]["caption"] == "The enemy Jett was there"
+
+
+def test_a_deleted_replay_row_also_keeps_the_scrub(db):
+    from app.models import Player
+    ids, replays, name = _named_caption_report(db, unlink=[0])
+    db.delete(replays[0])
+    db.commit()
+    shown = coach.trend_page_data(db, db.get(Player, ids[0]), None)["report"]
+    assert shown["good"][0]["instances"][0]["caption"] == "The enemy Jett was there"
+
+
+def test_trend_prompt_data_scrubs_after_an_unlink(db):
+    from app.models import Player
+    ids, replays, name = _named_caption_report(db, unlink=[0])
+    report = coach.get_trend_report(db, ids[0])
+    data = coach.trend_prompt_data(db, report.id)
+    assert name not in data["report"]["good"][0]["instances"][0]["caption"]
+
+
 def test_page_data_without_a_report_is_none(db):
     ids, replays = build(db, 5)
     from app.models import Player

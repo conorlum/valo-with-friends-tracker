@@ -572,6 +572,42 @@ def _covered(db, report_id: int, player_id: int) -> list[dict]:
     return out
 
 
+def _recover_unlinked_uuids(db, covered: list[dict], points) -> None:
+    """A covered match whose replay was unlinked or re-linked has no uuid (the report stores match ids, not
+    uuids). The instances still carry the uuid they were written with, so a uuid no covered match claims is
+    paired with a covered match that has none: by the replay's own map when its row still exists, then by
+    elimination. Fills `uuid` on the covered rows it can place; the rest stay None."""
+    live = {m["uuid"] for m in covered if m["uuid"]}
+    orphans: list[str] = []
+    for p in points:
+        for raw in (p.instances or []):
+            uuid = str(raw.get("match_uuid") or "").lower() if isinstance(raw, dict) else ""
+            if uuid and uuid not in live and uuid not in orphans:
+                orphans.append(uuid)
+    open_rows = [m for m in covered if not m["uuid"]]
+    if not orphans or not open_rows:
+        return
+    maps = {str(u).lower(): name for u, name in
+            db.query(Replay.match_uuid, Replay.map_name).filter(Replay.match_uuid.in_(orphans)).all()}
+    options = {}
+    for u in orphans:
+        same_map = {m["match_id"] for m in open_rows if maps.get(u) == m["map"]}
+        options[u] = same_map or {m["match_id"] for m in open_rows}
+    by_id = {m["match_id"]: m for m in open_rows}
+    changed = True
+    while changed:
+        changed = False
+        for u, ids in options.items():
+            if len(ids) == 1:
+                (match_id,) = ids
+                by_id[match_id]["uuid"] = u
+                for other in options.values():
+                    other.discard(match_id)
+                options[u] = set()
+                changed = True
+                break
+
+
 def trend_page_data(db, player, version: int | None, viewer_id: int | None = None) -> dict:
     data = {"player": {"id": player.id, "name": player.display_name}, "report": None}
     report = get_trend_report(db, player.id, version)
@@ -580,10 +616,11 @@ def trend_page_data(db, player, version: int | None, viewer_id: int | None = Non
     rows = _trend_points(db, report.id)
     feedback = _feedback_by_point(db, [p.id for p in rows])
     covered = _covered(db, report.id, player.id)
-    by_uuid = {m["uuid"]: m for m in covered}
-    swaps = {m["uuid"]: _swaps_for(db, m["match_id"], player.id) for m in covered}
+    _recover_unlinked_uuids(db, covered, rows)
+    by_uuid = {m["uuid"]: m for m in covered if m["uuid"]}
+    swaps_of = {m["match_id"]: _swaps_for(db, m["match_id"], player.id) for m in covered}
     union: dict[str, str] = {}
-    for found in swaps.values():
+    for found in swaps_of.values():
         union.update(found)
     shown: dict[str, list[dict]] = {polarity: [] for polarity in TREND_POLARITIES}
     for p in rows:
@@ -593,9 +630,12 @@ def trend_page_data(db, player, version: int | None, viewer_id: int | None = Non
             raw = p.instances[inst["index"]]
             uuid = str(raw.get("match_uuid") or "").lower()
             seen_matches.add(uuid)
-            inst["caption"] = enemy_names.scrub(str(raw.get("caption") or ""), swaps.get(uuid, {}))
+            home = by_uuid.get(uuid)
+            # A match the page could not place keeps the union scrub rather than none.
+            inst["caption"] = enemy_names.scrub(str(raw.get("caption") or ""),
+                                                swaps_of[home["match_id"]] if home else union)
             inst["match_uuid"] = uuid
-            inst["map"] = by_uuid.get(uuid, {}).get("map")
+            inst["map"] = home["map"] if home else None
             inst["href"] = f"/replays/{uuid}/coach?player={player.id}&round={inst['round']}" + (
                 f"&t={inst['t']}" if inst["t"] is not None else "")
         point.update({"direction": p.direction, "measure": p.measure, "measure_values": p.measure_values,

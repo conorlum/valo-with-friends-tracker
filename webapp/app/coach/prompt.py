@@ -115,9 +115,11 @@ _MATCH_SIDES = (("good", "Did well"), ("improve", "To improve"))
 _TREND_SIDES = (("good", "Recurring strength"), ("improve", "To improve"), ("changed", "Changed"))
 
 
-def _report_lines(report: dict, level: str, sides=_MATCH_SIDES, moment_text=None) -> tuple[list[str], int]:
+def _report_lines(report: dict, level: str, sides=_MATCH_SIDES, moment_text=None,
+                  with_match: bool = False) -> tuple[list[str], int]:
     """One report's points and open feedback, with `level` as its points' heading marks, and the open count.
-    A trend report passes its own `sides` and `moment_text` (how a moment is written)."""
+    A trend report passes its own `sides` and `moment_text` (how a moment is written), and `with_match` adds
+    the moment's match uuid to its feedback blocks."""
     moment_text = moment_text or _moment
     lines = []
     if report.get("data_gaps"):
@@ -128,6 +130,8 @@ def _report_lines(report: dict, level: str, sides=_MATCH_SIDES, moment_text=None
         nonlocal open_count
         out = []
         where = "" if moment is None else f' moment="{number}" round="{moment["round"]}" t="{moment["t"]}"'
+        if with_match and moment is not None:
+            where += f' match="{_quote(moment.get("match_uuid") or "")}"'
         for f in rows:
             if f.get("handled"):
                 continue
@@ -202,7 +206,7 @@ def trend_prompt_out(player_name: str, report: dict) -> str:
              "You are helping the owner improve the AI coach's playbook (webapp/coach/playbook.md) from reader "
              "feedback on one published trend report: what the coach found about one player across several "
              "matches. The report and the feedback follow. Each moment names its own match.", ""]
-    body, open_count = _report_lines(report, "##", _TREND_SIDES, _trend_moment)
+    body, open_count = _report_lines(report, "##", _TREND_SIDES, _trend_moment, with_match=True)
     lines += body
     if open_count == 0:
         lines += ["No open feedback on this report.", ""]

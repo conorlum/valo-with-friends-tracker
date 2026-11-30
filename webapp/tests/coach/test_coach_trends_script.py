@@ -244,6 +244,119 @@ def test_a_missing_claude_refuses_before_the_database_unless_prompt_only(rig, mo
     assert script.main(["Alpha#1", "--prompt-only"]) == 0
 
 
+def stored_payload(rig, tmp_path, replays, **over):
+    uuids = [str(r.match_uuid) for r in replays]
+    payload = {"kind": "cross_match", "playbook_version": "3", "model": "m", "matches": uuids,
+               "points": [{"polarity": "good", "theme": "trading", "title": "Good trend", "body": "Body.",
+                           "instances": [{"round": 1, "match_uuid": uuids[0]}]}], **over}
+    path = tmp_path / "earlier-payload.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path, payload
+
+
+def nothing_called(rig):
+    return not [e for e in rig.events if e[0] in ("read", "prepare", "model")] and rig.calls_used == []
+
+
+def test_store_payload_stores_version_one_in_the_payloads_order(rig, capsys, tmp_path, monkeypatch):
+    replays = make_matches(rig.db, rig.ids, [[rig.ids[0]]] * 5)
+    path, _ = stored_payload(rig, tmp_path, list(reversed(replays)))
+    monkeypatch.setattr(coach_report, "find_claude", lambda: None)      # no model is needed
+    assert script.main(["Alpha#1", "--store-payload", str(path)]) == 0
+    assert "published version 1: /players/Alpha%231/coach" in capsys.readouterr().out
+    assert nothing_called(rig)
+    from app.models.coach import CoachReportMatch
+    stored = coach.get_trend_report(rig.db, rig.ids[0], 1)
+    covered = rig.db.query(CoachReportMatch).filter_by(report_id=stored.id).order_by(CoachReportMatch.position).all()
+    assert [m.match_id for m in covered] == [r.match_id for r in reversed(replays)]
+    assert [m.position for m in covered] == [1, 2, 3, 4, 5]
+
+
+def test_store_payload_is_exclusive_with_the_other_modes(rig, tmp_path):
+    replays = make_matches(rig.db, rig.ids, [[rig.ids[0]]] * 5)
+    path, _ = stored_payload(rig, tmp_path, replays)
+    for other in ("--dry-run", "--prompt-only"):
+        with pytest.raises(SystemExit) as stop:
+            script.main(["Alpha#1", "--store-payload", str(path), other])
+        assert stop.value.code == 2
+    assert coach.trend_versions(rig.db, rig.ids[0]) == [] and nothing_called(rig)
+
+
+def refused_store(rig, capsys, argv):
+    assert script.main(argv) == 2
+    assert coach.trend_versions(rig.db, rig.ids[0]) == [] and coach.trend_versions(rig.db, rig.ids[1]) == []
+    assert nothing_called(rig)
+    return capsys.readouterr().err
+
+
+def test_store_payload_refuses_a_player_off_the_roster_and_more_than_one_name(rig, capsys, tmp_path):
+    replays = make_matches(rig.db, rig.ids, [[rig.ids[0]]] * 5)
+    path, _ = stored_payload(rig, tmp_path, replays)
+    assert "not on the roster" in refused_store(rig, capsys, ["Stranger#9", "--store-payload", str(path)])
+    assert "exactly one" in refused_store(rig, capsys, ["Alpha#1", "Beta#2", "--store-payload", str(path)])
+
+
+def test_store_payload_refuses_a_missing_or_unreadable_file_and_a_match_report(rig, capsys, tmp_path):
+    replays = make_matches(rig.db, rig.ids, [[rig.ids[0]]] * 5)
+    refused_store(rig, capsys, ["Alpha#1", "--store-payload", str(tmp_path / "nope.json")])
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    refused_store(rig, capsys, ["Alpha#1", "--store-payload", str(bad)])
+    path, _ = stored_payload(rig, tmp_path, replays, kind="single_match")
+    assert "cross_match" in refused_store(rig, capsys, ["Alpha#1", "--store-payload", str(path)])
+    path, payload = stored_payload(rig, tmp_path, replays)
+    del payload["kind"]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    refused_store(rig, capsys, ["Alpha#1", "--store-payload", str(path)])
+
+
+def test_store_payload_refuses_matches_that_do_not_resolve(rig, capsys, tmp_path):
+    from app.models import MatchPlayer, ReplayPlayer
+    replays = make_matches(rig.db, rig.ids, [[rig.ids[0]]] * 5)
+    uuids = [str(r.match_uuid) for r in replays]
+    unknown = [*uuids[:4], "00000000-0000-4000-8000-000000000000"]
+    for matches in (unknown, [*uuids[:4], "not-a-uuid"], [*uuids[:4], uuids[0]]):
+        path, _ = stored_payload(rig, tmp_path, replays, matches=matches)
+        refused_store(rig, capsys, ["Alpha#1", "--store-payload", str(path)])
+    # a replay that is no longer linked
+    replays[4].match_id = None
+    rig.db.commit()
+    path, _ = stored_payload(rig, tmp_path, replays)
+    assert "linked replay" in refused_store(rig, capsys, ["Alpha#1", "--store-payload", str(path)])
+    # a linked match the player did not play in
+    replays = make_matches(rig.db, rig.ids, [[rig.ids[0]]])
+    mine = [m.id for m in rig.db.query(MatchPlayer).filter_by(match_id=replays[0].match_id, player_id=rig.ids[0])]
+    rig.db.query(ReplayPlayer).filter(ReplayPlayer.match_player_id.in_(mine)).update(
+        {ReplayPlayer.match_player_id: None}, synchronize_session=False)
+    rig.db.query(MatchPlayer).filter(MatchPlayer.id.in_(mine)).delete(synchronize_session=False)
+    rig.db.commit()
+    path, _ = stored_payload(rig, tmp_path, replays)
+    assert "did not play" in refused_store(rig, capsys, ["Alpha#1", "--store-payload", str(path)])
+
+
+def test_store_payload_refuses_what_validate_refuses(rig, capsys, tmp_path):
+    replays = make_matches(rig.db, rig.ids, [[rig.ids[0]]] * 5)
+    path, payload = stored_payload(rig, tmp_path, replays)
+    payload["points"][0]["instances"][0]["match_uuid"] = "00000000-0000-4000-8000-000000000001"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert "covered matches" in refused_store(rig, capsys, ["Alpha#1", "--store-payload", str(path)])
+    path, _ = stored_payload(rig, tmp_path, replays, playbook_version="")
+    refused_store(rig, capsys, ["Alpha#1", "--store-payload", str(path)])
+
+
+def test_the_store_failure_and_the_dry_run_name_the_command(rig, capsys, monkeypatch):
+    make_matches(rig.db, rig.ids, [[rig.ids[0]]] * 5)
+    run_dir = rig.tmp / "tmp" / "valo-coach" / f"trends-p{rig.ids[0]}"
+    assert script.main(["Alpha#1", "--dry-run"]) == 0
+    out = capsys.readouterr()
+    command = f'coach-trends "Alpha#1" --store-payload "{run_dir / "payload.json"}"'
+    assert command in out.err and '"kind": "cross_match"' in out.out
+    monkeypatch.setattr(coach, "store_trend_report", lambda *a: (_ for _ in ()).throw(RuntimeError("db down")))
+    assert script.main(["Alpha#1"]) == 1
+    err = capsys.readouterr().err
+    assert "not stored: db down" in err and command in err
+
+
 def test_open_feedback_returns_the_kind_and_the_list_prints_a_players_page(rig, capsys, monkeypatch):
     a, b = rig.ids[0], rig.ids[1]
     replays = make_matches(rig.db, rig.ids, [[a]] * 5)

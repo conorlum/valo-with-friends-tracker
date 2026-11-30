@@ -1,6 +1,7 @@
 """Writes and publishes a trend report: what one player does across their last 5 to 10 coached matches.
 
     $PY scripts/with_friends_db.py --expect-database valowithfriendsdb scripts/coach_trends.py "<player>" ["<player>" ...] [--matches N] [--dry-run | --prompt-only]
+    $PY scripts/with_friends_db.py --expect-database valowithfriendsdb scripts/coach_trends.py "<player>" --store-payload FILE
 
 The match set is the player's N newest matches (default 5, at least 5, at most 10) that have a linked replay and a
 single-match report for that player, numbered 1..N from oldest to newest. A player with fewer than N refuses the
@@ -9,7 +10,10 @@ whole batch before anything is read or called. The model, effort, tools and envi
 failure leaves the others alone, and the exit is 1 when any failed. `--dry-run` prints the payload and stores
 nothing. `--prompt-only` writes prompt.txt and brief.json to the run directory, prints their sizes and calls no
 model. Exits 2 when refused, 1 when a run failed. A trend that still fails the checker after its one repair is
-dropped and listed, never published.
+dropped and listed, never published. `--store-payload FILE` stores a payload an earlier run wrote (a failed store
+or a reviewed dry run) for exactly one rostered player: no model call, no snapshot read; the payload must be a
+cross_match one whose matches each have a linked replay the player played in, and must pass the same validation as
+a fresh run; any refusal exits 2 and stores nothing.
 
 Run directory: <temp>/valo-coach/trends-p<player id>."""
 
@@ -66,6 +70,9 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--prompt-only", action="store_true",
                       help="write prompt.txt and brief.json to the run directory and stop; no model is called")
+    mode.add_argument("--store-payload", metavar="FILE",
+                      help="store a payload written by an earlier run (a failed store or a reviewed dry run): "
+                           "no model call, no snapshot read; one player")
     args = parser.parse_args(argv)
     from app.coach import playbook
     from app.db import SessionLocal
@@ -77,6 +84,8 @@ def main(argv: list[str] | None = None) -> int:
     if off:     # before any database, model or run-directory work: the whole batch
         print(f"refused: not on the roster (scripts/tracked_players.json): {', '.join(off)}", file=sys.stderr)
         return 2
+    if args.store_payload:
+        return store_payload(args)
     if not MIN_MATCHES <= args.matches <= MAX_MATCHES:
         print(f"refused: --matches must be from {MIN_MATCHES} to {MAX_MATCHES}", file=sys.stderr)
         return 2
@@ -119,6 +128,66 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\n{len(found) - len(failed)} of {len(found)} runs succeeded"
           + (f"; failed: {', '.join(failed)}" if failed else ""))
     return 1 if failed else 0
+
+
+def store_command(name: str, payload_path) -> str:
+    return f'coach-trends "{name}" --store-payload "{payload_path}"'
+
+
+def store_payload(args) -> int:
+    """`--store-payload FILE`: stores a payload an earlier run wrote. Roster check (done by the caller), one
+    player, the payload's kind, player and matches resolved, `validate_trend_payload`, then the store. No
+    model call and no snapshot read. Every refusal exits 2 and stores nothing."""
+    import uuid as uuidlib
+
+    from app.db import SessionLocal
+    from app.models import MatchPlayer, Replay
+    from app.services import coach
+
+    def refuse(message: str) -> int:
+        print(f"refused: {message}", file=sys.stderr)
+        return 2
+
+    if len(args.players) != 1:
+        return refuse("--store-payload takes exactly one player name")
+    try:
+        payload = json.loads(Path(args.store_payload).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return refuse(f"cannot read the payload {args.store_payload}: {error}")
+    if not isinstance(payload, dict) or payload.get("kind") != "cross_match":
+        return refuse("the payload is not a cross_match (trend) payload")
+    uuids = payload.get("matches")
+    if not isinstance(uuids, list) or not uuids or not all(isinstance(u, str) for u in uuids):
+        return refuse("the payload's matches must be a non-empty list of match uuids")
+    try:
+        canonical = [str(uuidlib.UUID(u)) for u in uuids]
+    except ValueError as error:
+        return refuse(f"the payload names a match that is not a uuid: {error}")
+    with SessionLocal() as db:
+        try:
+            ((player_id, name),) = resolve_players(db, args.players)
+        except ValueError as error:
+            return refuse(str(error))
+        match_ids = []
+        for given, u in zip(uuids, canonical):
+            row = (db.query(Replay.match_id).filter(Replay.match_uuid == u, Replay.match_id.isnot(None)).first())
+            if row is None:
+                return refuse(f"match {given} has no linked replay")
+            played = db.query(MatchPlayer.id).filter(MatchPlayer.match_id == row[0],
+                                                     MatchPlayer.player_id == player_id).first()
+            if played is None:
+                return refuse(f"{name} did not play in match {given}")
+            match_ids.append(row[0])
+        try:
+            coach.validate_trend_payload(payload)
+            if len(set(match_ids)) != len(match_ids):
+                return refuse("the payload names the same match twice")
+            version = coach.store_trend_report(db, player_id, match_ids, payload).version
+        except coach.ReportError as error:
+            db.rollback()
+            return refuse(f"the payload is not valid: {error}")
+    print(f"published version {version}: /players/{quote(name, safe='')}/coach")
+    return 0
 
 
 def run_player(args, book, player_id: int, name: str, newest_first: list[dict]) -> int:
@@ -198,13 +267,14 @@ def run_player(args, book, player_id: int, name: str, newest_first: list[dict]) 
         print(f"over the cap: {cut.get('polarity')} {cut.get('title')}", file=sys.stderr)
     if args.dry_run:
         print(json.dumps(payload, indent=1))
+        print(f"to store it after review: {store_command(name, run_dir / 'payload.json')}", file=sys.stderr)
         return 0
     try:
         with SessionLocal() as db:
             version = coach.store_trend_report(db, player_id, [r["match_id"] for r in replays], payload).version
     except Exception as error:      # noqa: BLE001 - whatever the store raises, the report is still on disk
-        print(f"the report was written but not stored: {error}\nIt is in {run_dir / 'payload.json'}.",
-              file=sys.stderr)
+        print(f"the report was written but not stored: {error}\nIt is in {run_dir / 'payload.json'}; store it with "
+              f"{store_command(name, run_dir / 'payload.json')}", file=sys.stderr)
         return 1
     print(f"published version {version}: /players/{quote(name, safe='')}/coach")
     return 0

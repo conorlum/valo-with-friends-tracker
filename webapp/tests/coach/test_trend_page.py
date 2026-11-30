@@ -194,6 +194,28 @@ def test_the_coach_page_opens_at_a_round_and_second(db, world, monkeypatch, capt
     assert captured["context"]["start_round"] == 2 and captured["context"]["start_t"] == 12.5
 
 
+def test_trend_prompt_out_feedback_blocks_carry_the_moments_match(db, trends):
+    viewer = trends["ids"][1]
+    point = coach.trend_page_data(db, db.get(Player, trends["ids"][0]), None)["report"]["good"][0]
+    coach.save_trend_feedback(db, trends["ids"][0], point["id"], viewer,
+                              {0: ("wrong", "no", "", None), 2: ("right", "yes", "", None)}, "overall")
+    text = routes.trend_prompt_out(trends["name"], report=str(trends["two"].id), db=db).body.decode()
+    uuids = [str(r.match_uuid).lower() for r in trends["replays"]]
+    assert f'moment="1" round="1" t="10.0" match="{uuids[0]}"' in text
+    assert f'moment="3" round="3" t="5.5" match="{uuids[2]}"' in text
+    overall = [line for line in text.splitlines() if line.startswith("<feedback") and 'moment="' not in line]
+    assert overall and all("match=" not in line for line in overall)
+
+
+def test_the_single_match_prompt_out_has_no_match_attribute():
+    from app.coach import prompt
+    report = {"id": 1, "version": 1, "playbook_version": "1", "player_name": "A#1", "data_gaps": {},
+              "good": [{"id": 5, "title": "T", "theme": "x", "body": "B", "feedback": [], "instances": [
+                  {"round": 1, "t": 2.0, "caption": "c", "feedback": [
+                      {"author": "z", "verdict": "wrong", "note": "n"}]}]}], "improve": []}
+    assert "match=" not in prompt.prompt_out("u", report)
+
+
 class _Spy:
     def __init__(self):
         self.contexts = []
@@ -227,3 +249,34 @@ def test_the_player_page_knows_whether_a_trend_report_exists(db, trends, monkeyp
     players_router.player_detail(request(), other.display_name, db=db)
     assert spy.contexts[-1]["has_coach_trends"] is False
     assert seen == {}
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_trend_check_runs_inside_the_profile_contexts_extra_work(db, trends, monkeypatch, fails):
+    """One batch with the profile's other queries: the check happens while _build_profile_context runs its
+    extra work, not afterwards on the request thread; an error there still gives False."""
+    events = []
+    real = coach.has_trend_report
+
+    def spy_check(db_, player_id):
+        events.append("trend check")
+        if fails:
+            raise RuntimeError("no table")
+        return real(db_, player_id)
+
+    def fake_build(db_, player, extra_work=None, **kw):
+        events.append("build start")
+        extra = extra_work()
+        events.append("build end")
+        return {"page_player": player}, extra
+
+    monkeypatch.setattr(players_router, "_player_and_cached_views",
+                        lambda db_, name, scope, accounts, flt: (db_.get(Player, trends["ids"][0]), None,
+                                                                 type("V", (), {"members": []})(), None))
+    monkeypatch.setattr(players_router, "_build_profile_context", fake_build)
+    monkeypatch.setattr(players_router.coach_service, "has_trend_report", spy_check)
+    spy = _Spy()
+    monkeypatch.setattr(players_router, "templates", spy)
+    players_router.player_detail(request(), trends["name"], db=db)
+    assert events == ["build start", "trend check", "build end"]
+    assert spy.contexts[-1]["has_coach_trends"] is (False if fails else True)
