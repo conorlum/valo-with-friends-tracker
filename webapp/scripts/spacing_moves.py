@@ -20,6 +20,7 @@ sys.path.insert(0, str(WEBAPP_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from app.control.geometry import GRID  # noqa: E402
+from app.replays.control_reasons import SIGHT_SOUND  # noqa: E402
 from spacing_measures import Paths, cell_at, snap_walkable  # noqa: E402
 
 REGION_HZ = 2
@@ -136,3 +137,183 @@ def moves(kept_visits, raw_visits) -> list[dict]:
 
 def sequence(kept_visits) -> str:
     return " > ".join(str(v[0]) for v in kept_visits)
+
+
+# --- W4: triggers, timing and plant classes (R10, R11, D8) -------------------------------------------------
+
+LOOKBACKS_S = (5.0, 10.0)
+STAY_S = 10.0
+
+
+SITE_SUPERS = frozenset({"A", "B", "C"})
+# R10: sounds only. control_reasons.SIGHT_SOUND ("seen", "footsteps", "gunfire", "damage", "kill", "tap", "orb")
+# minus seen, kill and damage, so a sight, a hit, a kill or the plant is never also "heard".
+HEARD = frozenset(SIGHT_SOUND) - {"seen", "kill", "damage"}
+_KIND_ORDER = ("seen", "heard", "teammate_death", "reveal", "plant")
+FUTURE_S = 15.0                 # R12: a move's value looks this far past its departure
+VALUE_STEP_S = 2.0              # R12: moments are sampled this often
+
+
+def _region_of_cell(geo, regions, cell):
+    return None if cell is None else regions[snap_walkable(geo, cell)[0]]
+
+
+def _region_at(rnd, geo, regions, slot, t):
+    return _region_of_cell(geo, regions, cell_at(rnd, geo, slot, t))
+
+
+def _planted_at(blob) -> float | None:
+    times = [float(e["t"]) for e in ((blob.get("player_state") or {}).get("spike") or [])
+             if e.get("s") == "planted" and e.get("t") is not None]
+    return min(times) if times else None
+
+
+def _candidates(rnd, ctl, blob, regions, geo, mover, lo, hi) -> list[tuple]:
+    """[(t, kind, enemy_region)] of every R10 event in [lo, hi] for the mover's team."""
+    group = rnd.team[mover]
+    out = []
+    if ctl is not None:
+        for slot, runs in (ctl.knew.get(group) or {}).items():
+            for t0, _t1, u, v in runs:
+                if lo <= t0 <= hi:
+                    x, y = geo.px_of_uv(u, v)
+                    out.append((float(t0), "seen", _region_of_cell(geo, regions, geo.cell_of_px(x, y))))
+        for t, slot, reason, _kind in ctl.knowledge_events.get(group) or []:
+            if reason in HEARD and lo <= t <= hi:
+                out.append((float(t), "heard", _region_at(rnd, geo, regions, int(slot), t)))
+    for slot, t in rnd.deaths():
+        if slot != mover and rnd.team.get(slot) == group and lo <= t <= hi:
+            out.append((float(t), "teammate_death", None))
+    for t0, _t1, by, target in rnd.reveals:
+        if by is not None and rnd.team.get(by) == group and rnd.team.get(target) != group and lo <= t0 <= hi:
+            out.append((float(t0), "reveal", _region_at(rnd, geo, regions, target, t0)))
+    plant = _planted_at(blob)
+    if plant is not None and lo <= plant <= hi:
+        out.append((plant, "plant", None))
+    return out
+
+
+def trigger(rnd, ctl, blob, regions, geo, move, mover) -> dict:
+    """R10/D8: for each lookback L in LOOKBACKS_S the last event in [depart_t - L, depart_t] that the mover's team
+    had: an enemy seen (a `ctl.knew[group]` run starting in it), heard (a knowledge row whose reason is in HEARD), a
+    teammate's death, a util reveal of an enemy by a teammate (or the mover), or the plant. The latest wins; ties go
+    in that order. {L: {kind, t, enemy_region, control}}; kind "none" when the window holds nothing. `control` is
+    False when `ctl` is None (then seen and heard cannot appear). `enemy_region` is the region of the enemy then
+    for seen, heard and reveal, else None."""
+    depart = float(move["depart_t"])
+    out = {}
+    for L in LOOKBACKS_S:
+        found = _candidates(rnd, ctl, blob, regions, geo, mover, depart - L, depart)
+        if found:
+            t, kind, region = max(found, key=lambda c: (c[0], -_KIND_ORDER.index(c[1])))
+            row = {"kind": kind, "t": t, "enemy_region": region}
+        else:
+            row = {"kind": "none", "t": None, "enemy_region": None}
+        row["control"] = ctl is not None
+        out[L] = row
+    return out
+
+
+def _fight_times(rnd, blob, geo, regions, region, after) -> list[float]:
+    """Times after `after` of a cross-team damage row or kill with either player in `region`."""
+    out = []
+    for row in blob.get("util") or ():
+        if row.get("k") != "damage":
+            continue
+        by, target, t = row.get("by"), row.get("target"), row.get("t")
+        if by is None or target is None or t is None or t < after:
+            continue
+        if rnd.team.get(by) is None or rnd.team.get(target) is None or rnd.team[by] == rnd.team[target]:
+            continue
+        if region in (_region_at(rnd, geo, regions, by, t), _region_at(rnd, geo, regions, target, t)):
+            out.append(float(t))
+    for t, killer, victim in rnd.kills:
+        if t < after or rnd.team.get(killer) is None or rnd.team.get(victim) is None \
+                or rnd.team[killer] == rnd.team[victim]:
+            continue
+        if region in (_region_at(rnd, geo, regions, killer, t), _region_at(rnd, geo, regions, victim, t)):
+            out.append(float(t))
+    return out
+
+
+def timing(rnd, blob, regions, geo, move, trigger_t, plant_t) -> dict:
+    """R11: {trigger_to_depart (None without a trigger), depart_to_arrive, arrive_vs_plant (arrive - plant: positive
+    after, None without a plant), plant_class ("before_plant" | "after_plant" | "no_plant"),
+    first_fight_after_arrive_s (None when no fight)}. The first fight is a cross-team damage or kill after arrive_t
+    with either player in `move["to"]` (any pair, not only the mover's)."""
+    depart, arrive = float(move["depart_t"]), float(move["arrive_t"])
+    if plant_t is None:
+        cls, vs = "no_plant", None
+    else:
+        vs = round(arrive - plant_t, 6)
+        cls = "before_plant" if arrive < plant_t else "after_plant"
+    fights = _fight_times(rnd, blob, geo, regions, move["to"], arrive)
+    return {
+        "trigger_to_depart": None if trigger_t is None else round(depart - trigger_t, 6),
+        "depart_to_arrive": round(arrive - depart, 6),
+        "arrive_vs_plant": vs, "plant_class": cls,
+        "first_fight_after_arrive_s": round(min(fights) - arrive, 6) if fights else None,
+    }
+
+
+def stayed_while_other_fell(rnd, blob, regions, geo, plant_t, planter, defenders) -> list:
+    """R11: the defenders (slots) alive in a site region at the plant (a region whose super is A, B or C) other than
+    the planter's own site region, who did not leave it within STAY_S of the plant. Leaving is a kept visit
+    (dwell DWELLS_S[0]) in another region; dying in place is not leaving. Empty when the planter has no site
+    region at the plant."""
+    planter_region = _region_at(rnd, geo, regions, planter, plant_t)
+    if planter_region not in SITE_SUPERS:
+        return []
+    out = []
+    for s in sorted(defenders):
+        if not rnd.alive(s, plant_t):
+            continue
+        region = _region_at(rnd, geo, regions, s, plant_t)
+        if region not in SITE_SUPERS or region == planter_region:
+            continue
+        raw = visits(rnd, geo, regions, s, plant_t, plant_t + STAY_S)
+        if raw and all(v[0] == region for v in kept(raw, DWELLS_S[0])):
+            out.append(s)
+    return out
+
+
+def state_at(rnd, plant_t, t, t_decided) -> dict:
+    """R12 input: {a, d, planted} at `t` (attackers and defenders alive, by the round's side link; planted when
+    plant_t <= t), or {"decided": True} once t is past t_decided (W5 values that as the round's result)."""
+    if t > t_decided + _EPS:
+        return {"decided": True}
+    sides = getattr(rnd, "group_side", None) or {}
+    if not sides:
+        raise ValueError("the round has no side link")
+    a = d = 0
+    for s, g in rnd.team.items():
+        if rnd.alive(s, t):
+            a += sides.get(g) == "attack"
+            d += sides.get(g) == "defense"
+    return {"a": a, "d": d, "planted": plant_t is not None and plant_t <= t + _EPS}
+
+
+def value_samples(rnd, plant_t, moves_by_team, side_of_team, t_start, t_decided) -> list:
+    """R12 inputs: every VALUE_STEP_S from t_start to t_decided, one row per team {t, team, side, now, later,
+    t_plant, starts}. `later` is the state FUTURE_S on; `starts` maps "<from>><to>" to the depart_t of the team's
+    moves of that kind (the moves given, dwell 5). Each given move dict also gets `state_depart` and
+    `state_later` (the states at depart_t and depart_t + FUTURE_S, read at those exact times)."""
+    teams = sorted(set(rnd.team.values()))
+    starts: dict = {}
+    for team in teams:
+        kinds: dict = {}
+        for m in moves_by_team.get(team) or []:
+            kinds.setdefault(f"{m['from']}>{m['to']}", []).append(m["depart_t"])
+            m["state_depart"] = state_at(rnd, plant_t, m["depart_t"], t_decided)
+            m["state_later"] = state_at(rnd, plant_t, m["depart_t"] + FUTURE_S, t_decided)
+        starts[team] = kinds
+    rows = []
+    k = 0
+    while t_start + k * VALUE_STEP_S <= t_decided + _EPS:
+        t = t_start + k * VALUE_STEP_S
+        k += 1
+        now, later = state_at(rnd, plant_t, t, t_decided), state_at(rnd, plant_t, t + FUTURE_S, t_decided)
+        for team in teams:
+            rows.append({"t": t, "team": team, "side": side_of_team.get(team), "now": now, "later": later,
+                         "t_plant": plant_t, "starts": {key: list(v) for key, v in starts[team].items()}})
+    return rows
