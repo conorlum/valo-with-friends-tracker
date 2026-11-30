@@ -34,7 +34,8 @@
     2498
    ],
    "source": "auto",
-   "deleted": false
+   "deleted": false,
+   "site": "A"
   },
   {
    "id": 2,
@@ -143,7 +144,8 @@
     5566
    ],
    "source": "auto",
-   "deleted": false
+   "deleted": false,
+   "site": "A"
   },
   {
    "id": 6,
@@ -284,7 +286,8 @@
     8509
    ],
    "source": "auto",
-   "deleted": false
+   "deleted": false,
+   "site": "B"
   },
   {
    "id": 12,
@@ -444,7 +447,8 @@
     14019
    ],
    "source": "auto",
-   "deleted": false
+   "deleted": false,
+   "site": "C"
   },
   {
    "id": 22,

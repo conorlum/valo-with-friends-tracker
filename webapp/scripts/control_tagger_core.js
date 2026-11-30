@@ -10,7 +10,7 @@
  *   round-half-to-even, 3 px trimmed at each end) against the 2% bar.
  * - `exportTags(original, maps, edits)`: the whole tags.json, every map, with untouched maps and
  *   unknown fields exactly as loaded.
- * - chokes: `selectAt`, `rename`, `remove` (a tombstone), `move`, `add`, `exportAsset` (the
+ * - chokes: `selectAt`, `rename`, `setSite` (a site letter, or null/"" for none), `remove` (a tombstone), `move`, `add`, `exportAsset` (the
  *   `<Map>.chokes.json` body app/replays/choke_assets.py `save` writes) and `assetText` (its exact text).
  */
 (function (global) {
@@ -368,7 +368,9 @@
   var G = 128;
 
   function chokeCopy(c) {
-    return { id: c.id, name: c.name, cells: c.cells.slice(), source: c.source || "auto", deleted: !!c.deleted };
+    var d = { id: c.id, name: c.name, cells: c.cells.slice(), source: c.source || "auto", deleted: !!c.deleted };
+    if (typeof c.site === "string" && c.site) d.site = c.site;   // last key, as choke_assets.as_dict writes it
+    return d;
   }
 
   function maxId(chokes) {
@@ -400,6 +402,14 @@
 
   function rename(chokes, id, name) {
     return edit(chokes, id, function (c) { c.name = String(name); c.source = "hand"; });
+  }
+
+  // The site letter a choke is an entrance of (a string), or none (null or ""); like a rename it makes the choke "hand".
+  function setSite(chokes, id, site) {
+    return edit(chokes, id, function (c) {
+      if (typeof site === "string" && site) c.site = site; else delete c.site;
+      c.source = "hand";
+    });
   }
 
   function remove(chokes, id) {
@@ -2711,7 +2721,7 @@
     TAG_KINDS: TAG_KINDS, rleDecode: rleDecode, unpackPaint: unpackPaint,
     packPaint: packPaint, compose: compose, linePixels: linePixels, riskOne: riskOne, exportTags: exportTags,
     editsFrom: editsFrom, base64Bytes: base64Bytes, roundHalfEven: roundHalfEven,
-    CHOKE_GRID: G, selectAt: selectAt, rename: rename, remove: remove, move: move, add: add, exportAsset: exportAsset,
+    CHOKE_GRID: G, selectAt: selectAt, rename: rename, setSite: setSite, remove: remove, move: move, add: add, exportAsset: exportAsset,
     assetText: assetText
   };
   global.TaggerCore = api;

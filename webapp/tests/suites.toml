@@ -453,6 +453,11 @@ about = "Offline momentum research: player-round rows, events and windows, and t
 tests = ["tests/research/test_momentum_*.py"]
 guards = ["scripts/momentum_*.py"]
 
+[execute-research]
+about = "Offline execute-timing research: take detection, measures, statistics, the check page and the cache-only CLI."
+tests = ["tests/research/test_execute_*.py"]
+guards = ["scripts/execute_*.py", "scripts/execute_page.js"]
+
 [test-harness]
 about = "The test machinery: lane selection and required prerequisites, the Postgres guard, the architecture and golden checks, this catalog."
 tests = [

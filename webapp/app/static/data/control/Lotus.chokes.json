@@ -417,7 +417,8 @@
     7797
    ],
    "source": "auto",
-   "deleted": false
+   "deleted": false,
+   "site": "A"
   },
   {
    "id": 14,
@@ -560,7 +561,8 @@
     6892
    ],
    "source": "auto",
-   "deleted": false
+   "deleted": false,
+   "site": "A"
   },
   {
    "id": 16,
@@ -650,7 +652,8 @@
     8967
    ],
    "source": "auto",
-   "deleted": false
+   "deleted": false,
+   "site": "C"
   },
   {
    "id": 18,
@@ -724,7 +727,8 @@
     8270
    ],
    "source": "auto",
-   "deleted": false
+   "deleted": false,
+   "site": "B"
   },
   {
    "id": 20,
@@ -797,7 +801,8 @@
     8505
    ],
    "source": "auto",
-   "deleted": false
+   "deleted": false,
+   "site": "B"
   },
   {
    "id": 23,
