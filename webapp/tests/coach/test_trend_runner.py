@@ -22,7 +22,7 @@ def toy_areas(monkeypatch):
 
 @pytest.fixture
 def made(tmp_path):
-    specs = [("u-a", DIES, None), ("u-b", DIES, UTIL), ("u-c", DIES, None)]
+    specs = [("u-a", DIES, None), ("u-b", DIES, UTIL), ("u-c", KILLS, None)]      # deaths 1, 1, 0: "better"
     out, digests = {}, []
     for k, (uuid, kills, util) in enumerate(specs, start=1):
         run, digest = trends.prepare_match(tmp_path, k, match_data(uuid, kills, util), PLAYER_ID, PLAYER_NAME)

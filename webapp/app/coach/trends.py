@@ -24,6 +24,13 @@ FLAG_KINDS = ("death_traded", "death_untraded_alone", "death_with_advantage", "f
 MEASURES = ("rounds_won", "kills", "deaths", "util_casts", "fights", "fights_won", "no_gun_deaths",
             *(f"flags.{kind}" for kind in FLAG_KINDS))
 
+# Which way is better, for the measures a changed trend may name (+1 higher is better, -1 lower is better).
+# util_casts, fights, flags.death_traded, flags.stack_seen_elsewhere and flags.gun_handover have no clear sign.
+MEASURE_SIGN = {"rounds_won": 1, "kills": 1, "fights_won": 1, "flags.first_kill": 1, "flags.flash_led_to_kill": 1,
+                "deaths": -1, "no_gun_deaths": -1, "flags.death_untraded_alone": -1,
+                "flags.death_with_advantage": -1, "flags.first_death": -1, "flags.flash_hit_no_enemy": -1,
+                "flags.flash_hit_teammate": -1, "flags.off_range_fight": -1}
+
 _CITE = re.compile(r"m([1-9][0-9]*)-(.+)", re.ASCII | re.DOTALL)
 
 

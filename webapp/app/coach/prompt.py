@@ -295,6 +295,11 @@ def playbook_without_task(text: str) -> str:
     return "".join(lines[:start] + lines[end:])
 
 
+def _signed_measures() -> tuple[str, ...]:
+    from app.coach import trends
+    return tuple(trends.MEASURE_SIGN)
+
+
 def trend_prompt(book, brief: dict, n: int) -> str:
     return f"""{playbook_without_task(book.text)}
 
@@ -303,6 +308,9 @@ def trend_prompt(book, brief: dict, n: int) -> str:
 This is a report across {n} matches of one player, numbered 1 (oldest) to {n} (newest): {", ".join(f"match {k}" for k in range(1, n + 1))}. Find what the player does
 across them: up to 3 "improve" trends and up to 3 "good" trends, each seen in at least 3 matches, and 0 to 2
 "changed" trends (better or worse from the older to the newer matches), each citing every match's counts.
+A changed trend's measure must be one of these: {", ".join(_signed_measures())}. Its direction is read from the
+mean of the newer half of the matches against the older half (an odd number's middle match is in neither); equal
+means are no change.
 Fewer is better than a trend that isn't there. Write "seen in K of {n} matches, M moments" in the body, with K the
 matches the trend has a moment in and M its moments. Refer to a match in the text as "match <k>" (for example
 "match 2"), never by date or opponent. Every instance is a moment like a single-match point's, in one

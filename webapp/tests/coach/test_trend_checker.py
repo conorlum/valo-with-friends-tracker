@@ -41,7 +41,8 @@ def three(tmp_path):
 
 @pytest.fixture
 def mixed(tmp_path):
-    return build(tmp_path, [match_data("u-a", DIES), match_data("u-b", KILLS, UTIL), match_data("u-c", DIES)])
+    # deaths 1, 0, 0: a changed trend on deaths is "better" (R1.2: the direction is checked against the figures)
+    return build(tmp_path, [match_data("u-a", DIES), match_data("u-b", KILLS, UTIL), match_data("u-c", KILLS)])
 
 
 def ask(run, cmd, *words):
@@ -229,7 +230,7 @@ def test_changed_trends_need_a_measure_from_the_counts(mixed):
             "body": "Deaths fell in 2 of 3 matches, 2 moments."}
     t = trend(instances, **base)
     assert check(mixed, t) == []
-    assert t["measure_values"] == [1, 0, 1]
+    assert t["measure_values"] == [1, 0, 0]
     for measure in ("match", "kind", "nonsense", None):
         found = check(mixed, trend(instances, **{**base, "measure": measure}))
         assert any("is not one of the per-match counts" in p for p in found), (measure, found)
@@ -239,9 +240,9 @@ def test_a_changed_trends_figures_are_the_measure_values(mixed):
     ref, answer = ask(mixed[1], "distance", "1", "19.5", mixed[1].snap.names[0], mixed[1].snap.names[1])
     instances = [inst(1, [ref]), where_instances(mixed, (2,))[0]]
     evidence = [counts_cite(r) for r in mixed.values()]
-    base = {"polarity": "changed", "direction": "worse", "measure": "deaths", "evidence": evidence}
+    base = {"polarity": "changed", "direction": "better", "measure": "deaths", "evidence": evidence}
     tail = "in 2 of 3 matches, 2 moments."
-    assert check(mixed, trend(instances, **base, body=f"Deaths went 1, 0, 1 {tail}")) == []
+    assert check(mixed, trend(instances, **base, body=f"Deaths went 1, 0, 0 {tail}")) == []
     assert check(mixed, trend(instances, **base, body=f"The second match had 0 deaths {tail}")) == []
     stray = check(mixed, trend(instances, **base, body=f"Deaths hit 97 {tail}"))
     assert any("number 97" in p for p in stray), stray
@@ -353,7 +354,7 @@ def test_a_changed_trend_may_name_matches_beside_the_measure_values(mixed):
     evidence = [counts_cite(r) for r in mixed.values()]
     base = {"polarity": "changed", "direction": "better", "measure": "deaths", "evidence": evidence}
     tail = "in 2 of 3 matches, 2 moments."
-    body = f"Deaths went from 1 in match 1 to 1 in match 3 {tail}"
+    body = f"Deaths went from 1 in match 1 to 0 in match 3 {tail}"
     assert check(mixed, trend(instances, **base, body=body)) == []
     stray = check(mixed, trend(instances, **base, body=f"Deaths went from 1 in match 1 to 7 in match 3 {tail}"))
     assert any("number 7" in p for p in stray) and not any("number 3" in p for p in stray), stray
@@ -419,3 +420,76 @@ def test_repair_messages_name_the_cited_ids_not_the_stripped_ones(tmp_path):
     found = check(runs, trend(instances))
     assert any(f"{cited} is about round 2, not round 1" in p for p in found), found
     assert not any(_re.search(r"(?<![\w-])q\d+", p) for p in found), found
+
+
+# ---- R1.2: a changed trend's direction is checked against its figures; worse is held to the improve rules ----
+
+def changed(instances, runs, direction, measure="deaths", body=None, n=3, **over):
+    evidence = [counts_cite(r) for r in runs.values()]
+    body = body or f"Deaths changed in {len(set(i['match'] for i in instances))} of {n} matches, {len(instances)} moments."
+    return trend(instances, polarity="changed", direction=direction, measure=measure, evidence=evidence, body=body, **over)
+
+
+def series(tmp_path, deaths):
+    return build(tmp_path, [match_data(f"u-{k}", DIES if d else KILLS) for k, d in enumerate(deaths)])
+
+
+def test_a_direction_the_figures_contradict_fails(tmp_path):
+    runs = series(tmp_path, [1, 0, 1])                      # deaths 1, 0, 1: the halves are equal
+    found = check(runs, changed(where_instances(runs, (1, 2)), runs, "better"))
+    assert any(p.startswith("no change") for p in found), found
+    runs = series(tmp_path, [0, 0, 1])                      # deaths rose
+    found = check(runs, changed(where_instances(runs, (1, 2)), runs, "better", body="Deaths rose in 2 of 3 matches, 2 moments."))
+    assert any("the figures say worse, not better: older mean 0, newer mean 1" in p for p in found), found
+
+
+@pytest.mark.parametrize("deaths, direction, ok", [
+    ([1, 1, 1, 0, 0], "better", True), ([1, 1, 1, 0, 0], "worse", False),      # odd N: the middle match counts for nothing
+    ([0, 0, 1, 1, 1], "worse", True), ([0, 0, 1, 1, 1], "better", False),
+    ([0, 0, 1, 0, 0], "better", False), ([0, 0, 1, 0, 0], "worse", False),      # equal halves: no change
+    ([1, 0, 1, 0, 0], "better", True),                                           # 0.5 against 0
+    ([1, 1, 0, 0], "better", True), ([1, 1, 0, 0], "worse", False),             # even N
+    ([0, 0, 1, 1], "worse", True), ([0, 1, 1, 0], "worse", False),
+    ([1, 0, 0, 1], "better", False),
+])
+def test_the_newer_half_against_the_older_decides_the_direction(tmp_path, deaths, direction, ok):
+    n = len(deaths)
+    runs = series(tmp_path, deaths)
+    instances = [inst(k, [ask(runs[k], "knew", "1", "15", runs[k].snap.view(1).side(runs[k].slot))[0]]) for k in (1, 2)]
+    found = check(runs, changed(instances, runs, direction, n=n, body=f"Deaths changed in 2 of {n} matches, 2 moments."), n=n)
+    if ok:
+        assert found == [], found
+    else:
+        assert any(p.startswith(("no change", "the figures say")) for p in found), found
+
+
+def test_a_measure_with_no_clear_sign_cannot_be_a_changed_measure(mixed):
+    evidence = [counts_cite(r) for r in mixed.values()]
+    for measure in ("util_casts", "fights", "flags.death_traded", "flags.stack_seen_elsewhere", "flags.gun_handover"):
+        found = check(mixed, trend(where_instances(mixed, (1, 2)), polarity="changed", direction="better",
+                                   measure=measure, evidence=evidence, body="It rose in 2 of 3 matches, 2 moments."))
+        assert any(f"{measure} has no better or worse direction" in p for p in found), (measure, found)
+
+
+def test_every_measure_is_signed_or_listed_as_unsigned():
+    unsigned = {"util_casts", "fights", "flags.death_traded", "flags.stack_seen_elsewhere", "flags.gun_handover"}
+    assert set(trends.MEASURES) == set(trends.MEASURE_SIGN) | unsigned
+    assert not set(trends.MEASURE_SIGN) & unsigned
+    assert set(trends.MEASURE_SIGN.values()) == {1, -1}
+    assert {m for m, s in trends.MEASURE_SIGN.items() if s == 1} == {
+        "rounds_won", "kills", "fights_won", "flags.first_kill", "flags.flash_led_to_kill"}
+
+
+def test_a_changed_worse_trend_is_held_to_the_improve_rules(tmp_path):
+    runs = series(tmp_path, [0, 0, 1])                                           # deaths rose: "worse" is right
+    body = "Deaths rose in 2 of 3 matches, 2 moments."
+    found = check(runs, changed(where_instances(runs, (1, 2)), runs, "worse", body=body))
+    assert any("a mistake must cite a knew answer" in p for p in found), found
+    knew = [inst(k, [ask(runs[k], "knew", "1", "15", runs[k].snap.view(1).side(runs[k].slot))[0]]) for k in (1, 2)]
+    assert check(runs, changed(knew, runs, "worse", body=body)) == []
+
+
+def test_the_same_changed_trend_as_better_needs_no_knew_answer(mixed):
+    found = check(mixed, changed(where_instances(mixed, (1, 2)), mixed, "better",
+                                 body="Deaths fell in 2 of 3 matches, 2 moments."))
+    assert found == [], found

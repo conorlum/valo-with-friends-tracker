@@ -944,6 +944,21 @@ def _cite_problems(ids, k_expected, n: int, logs: dict, label: str, strip: bool)
     return problems, raw
 
 
+def _direction_problems(direction, sign: int, values: list) -> list[str]:
+    """Better or worse is the newer half's mean against the older half's (an odd N's middle match is in neither)."""
+    half = len(values) // 2
+    older, newer = values[:half], values[len(values) - half:]
+    if not older:
+        return []
+    old_mean, new_mean = sum(older) / len(older), sum(newer) / len(newer)
+    if old_mean == new_mean:
+        return [f"no change: older mean {old_mean:g}, newer mean {new_mean:g}"]
+    actual = "better" if (new_mean - old_mean) * sign > 0 else "worse"
+    if direction in ("better", "worse") and direction != actual:
+        return [f"the figures say {actual}, not {direction}: older mean {old_mean:g}, newer mean {new_mean:g}"]
+    return []
+
+
 def check_trend(trend: dict, runs: dict, logs: dict, themes: tuple[str, ...], n: int) -> list[str]:
     """A trend across n matches: `runs[k]` is the match's MatchRun, `logs[k]` its trusted log. Every instance is
     held to the single-match rules against its own match, text to the union of what the trend cites."""
@@ -1010,8 +1025,8 @@ def check_trend(trend: dict, runs: dict, logs: dict, themes: tuple[str, ...], n:
     matches = sorted(by_match)
     K, M = len(matches), sum(len(items) for items in by_match.values())
 
-    point = {**trend, "polarity": "improve" if polarity == "improve" else "good"}
-    improve = polarity == "improve"
+    improve = polarity == "improve" or (changed and trend.get("direction") == "worse")
+    point = {**trend, "polarity": "improve" if improve else "good"}
     merged, per_instance, instance_names, instance_areas = _Cited(), {}, {}, {}
     all_names: dict = {}
     all_areas: list[str] = []
@@ -1066,6 +1081,9 @@ def check_trend(trend: dict, runs: dict, logs: dict, themes: tuple[str, ...], n:
         values = []
         if measure not in trends.MEASURES:
             problems.append(f"measure {measure!r} is not one of the per-match counts {trends.MEASURES}")
+        elif measure not in trends.MEASURE_SIGN:
+            problems.append(f"{measure} has no better or worse direction; pick a measure from "
+                            f"{tuple(trends.MEASURE_SIGN)}")
         else:
             for k in range(1, n + 1):
                 value = counts_ids.get(k, {}).get(measure)
@@ -1075,6 +1093,7 @@ def check_trend(trend: dict, runs: dict, logs: dict, themes: tuple[str, ...], n:
                     values.append(value)
             if len(values) == n:
                 trend["measure_values"] = values
+                add(_direction_problems(trend.get("direction"), trends.MEASURE_SIGN[measure], values))
         found, title_body = _bare_number_problems(title_body, [float(v) for v in values], all_names)
         add(found)
     elif K < TREND_MIN_MATCHES:
