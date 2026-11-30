@@ -14,6 +14,7 @@ from app.models import AccountGroupMember, MatchPlayer, Player
 from app.models.replay import Replay
 from app.replays import layouts
 from app.moments import constants as mc
+from app.services import coach as coach_service
 from app.services import aim_stats, postplant_page, postplant_stats, site_health, util_model
 from app.services.account_groups import (
     get_cached_group_views,
@@ -348,6 +349,14 @@ def _build_profile_context(
     return context, extra_result
 
 
+def _has_coach_trends(db: Session, player_id: int) -> bool:
+    try:
+        return bool(coach_service.has_trend_report(db, player_id))
+    except Exception:
+        db.rollback()
+        return False  # a missing table or a DB error never costs the page
+
+
 @router.get("")
 def player_list(request: Request, db: Session = Depends(get_db)):
     players = list_players(db)
@@ -368,8 +377,12 @@ def player_detail(
 
         session_player_id = request.session.get(SESSION_KEY)
 
+        has_trends: dict[str, bool] = {}
+
         def _auth_and_friends():
-            return get_current_player_and_friendship(db, session_player_id, player.id)
+            result = get_current_player_and_friendship(db, session_player_id, player.id)
+            has_trends["value"] = _has_coach_trends(db, player.id)   # overlaps the executor's work
+            return result
 
         # Map streaks aren't scoped by match_limit (their own windowing logic already
         # bounds itself to the current pool era) and aren't part of the recent/career
@@ -389,6 +402,9 @@ def player_detail(
         context["is_own_account"] = current_player is not None and any(
             m.player_id == current_player.id for m in account_view.members
         )
+        if "value" not in has_trends:   # the extra work did not run: ask here instead
+            has_trends["value"] = _has_coach_trends(db, player.id)
+        context["has_coach_trends"] = has_trends["value"]
 
         with span("template_render", phase="render"):
             response = templates.TemplateResponse(request, "players/detail.html", context)

@@ -227,9 +227,10 @@ about = "The AI coach: snapshot, brief, prompt, checker, runner, storage, the co
 tests = ["tests/coach/test_*.py", "tests/test_coach_journey.py", "tests/replays/test_destroyed_devices.py"]
 guards = [
   "app/coach/**", "app/routers/coach.py", "app/services/coach.py", "app/services/enemy_names.py", "app/models/coach.py",
-  "app/templates/replays/_coach*.html", "app/static/js/coach.js", "app/static/data/callouts.json", "coach/**",
+  "app/templates/replays/_coach*.html", "app/templates/coach/**", "app/static/js/coach.js", "app/static/data/callouts.json", "coach/**",
   "scripts/coach*", "app/replays/control_reasons.py", "app/replays/destroyed.py",
   "scripts/area_pins.py", "scripts/areas_files.py", "tests/coach/data/area_cases.json", "alembic/versions/0033_coach_feedback_area.py",
+  "alembic/versions/0039_*.py",
 ]
 
 [critical-util]

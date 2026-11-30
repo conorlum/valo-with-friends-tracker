@@ -658,3 +658,58 @@ def test_cancel_stops_an_export_and_a_second_export_works(browser_page, tmp_path
         page.locator('#clip-export').click()
     data = read_download(info.value)
     assert len(data) > 0 and data[4:8] == b'ftyp'
+
+
+def test_coach_trends_journey_from_player_page_to_moment_and_feedback(browser_page, tmp_path):
+    from datetime import timedelta
+    from app.models import Player, Replay
+    from app.models.coach import CoachFeedback, CoachPoint
+    from app.services import coach
+    from tests.coach.test_coach_store import payload
+    from tests.replays.test_gap_patterns import make_replay, T0
+    page, base, factory = browser_page
+    uuid, _, ids, _ = stored_replay(factory, tmp_path)
+    with factory() as db:
+        first = db.query(Replay).filter(Replay.match_uuid == uuid).one().match_id
+        second = make_replay(db, rounds=3, player_ids=ids, played=T0 + timedelta(days=1))
+        db.commit()
+        second_uuid, second_id = str(second.match_uuid), second.match_id
+        for match_id in (first, second_id):
+            coach.store_report(db, match_id, ids[0], payload())
+        coach.store_trend_report(db, ids[0], [first, second_id], {
+            'playbook_version': '1', 'model': 'm', 'matches': [str(uuid), second_uuid],
+            'points': [{'polarity': 'improve', 'theme': 'trading', 'title': 'Trade your partner', 'body': 'Body.',
+                        'instances': [{'round': 2, 't': 5.0, 'caption': 'late', 'match_uuid': str(uuid)},
+                                      {'round': 1, 't': 9.0, 'caption': 'again', 'match_uuid': second_uuid}]}]})
+        owner, reader = db.get(Player, ids[0]).display_name, db.get(Player, ids[1]).display_name
+    assert page.request.post(base+'/login', form={'display_name': reader}).ok
+    page.set_viewport_size({'width': 1920, 'height': 911})
+    # The player page offers the trends page.
+    page.goto(base+f'/players/{owner}')
+    expect(page.get_by_role('link', name='Coach trends')).to_be_visible()
+    page.get_by_role('link', name='Coach trends').click()
+    expect(page).to_have_url(base+f'/players/{owner}/coach')
+    card = page.locator('[data-coach-point]').first
+    expect(card).to_contain_text('Trade your partner')
+    expect(card).to_contain_text('seen in 2 of 2 matches, 2 moments')
+    link = card.locator('a.coach-instance').first
+    assert link.get_attribute('href') == f'/replays/{uuid}/coach?player={ids[0]}&round=2&t=5.0'
+    # A moment opens the viewer at that round.
+    link.click()
+    page.wait_for_function('window.viewer && window.viewer.current')
+    assert f'/replays/{uuid}/coach' in page.url and f'player={ids[0]}' in page.url and 'round=2' in page.url
+    page.wait_for_function('window.viewer.number === 2')
+    # Back, mark a moment wrong with a note.
+    page.go_back()
+    card = page.locator('[data-coach-point]').first
+    expect(card.locator('.coach-disputed')).to_have_count(0)
+    card.locator('input[name="verdict_0"][value="wrong"]').check()
+    card.locator('input[name="note_0"]').fill('Not a trade')
+    card.get_by_role('button', name='Send').click()
+    card = page.locator('[data-coach-point]').first
+    expect(card.locator('input[name="note_0"]')).to_have_value('Not a trade')
+    expect(card.locator('.coach-disputed')).to_have_text('Disputed')
+    with factory() as db:
+        row = db.query(CoachFeedback).join(CoachPoint, CoachFeedback.point_id == CoachPoint.id).filter(
+            CoachPoint.title == 'Trade your partner', CoachFeedback.instance_index == 0).one()
+        assert (row.verdict, row.note) == ('wrong', 'Not a trade')

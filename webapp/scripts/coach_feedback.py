@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 WEBAPP_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WEBAPP_ROOT))
@@ -26,8 +27,9 @@ def main() -> int:
         if args.command == "list":
             rows = coach.open_feedback(db)
             for row in rows:
-                print(f"report {row['report_id']:>4}  {row['open']:>2} open  {row['player']}  "
-                      f"/replays/{row['match_uuid']}/coach")
+                where = (f"/replays/{row['match_uuid']}/coach" if row["match_uuid"]
+                         else f"/players/{quote(row['player'], safe='')}/coach")      # a trend report has no match
+                print(f"report {row['report_id']:>4}  {row['open']:>2} open  {row['player']}  {where}")
             print(f"{len(rows)} reports with open feedback")
         else:
             for report_id in args.report:

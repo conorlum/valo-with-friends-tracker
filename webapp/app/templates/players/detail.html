@@ -18,6 +18,7 @@
   {% endif %}
   {% endif %}
 </h1>
+{% if has_coach_trends %}<p><a href="/players/{{ page_player.display_name | urlencode }}/coach">Coach trends</a></p>{% endif %}
 
 {% if account_members %}
 <div class="scope-toggle account-toggle">

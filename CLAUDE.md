@@ -167,6 +167,7 @@ to every moment in the replay (`docs/superpowers/specs/2026-10-12-ai-coach-desig
   (`snapshot.hide_enemy_names`), the coach page swaps any left in stored text, and the moments payload names the
   team without the friends (by friendships; both teams on a tie) by agent.
 - Named areas come from `app/static/data/callouts.json` (`scripts/fetch_callouts.py`; re-run when a map is added).
+- `coach-trends "A#1"` (`scripts/coach_trends.ps1`, `-Matches 5..10`, `-DryRun`, `-PromptOnly`) writes a trend report across the player's N newest matches that have a linked replay and a single-match report (fewer than N refuses the whole batch). It publishes up to 3 `improve`, up to 3 `good` and 0 to 2 `changed` (better or worse) trends; a trend that still fails the checker after one repair is dropped and counted, never published unchecked. `-StorePayload <path>` stores a payload an earlier run wrote (a failed store or a reviewed dry run) for one player, with no model call. The page is `/players/<display_name>/coach`.
 
 ### Critical Util
 
