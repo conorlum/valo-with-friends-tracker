@@ -4,6 +4,8 @@
 
 A linked replay only; 404 in demo mode. A match with no report renders the viewer with an empty panel."""
 
+from urllib.parse import quote
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse
 from sqlalchemy.orm import Session
@@ -15,6 +17,7 @@ from app.routers.replays import UUID_SHAPE, viewer_context
 from app.services import coach as coach_service
 from app.services.auth import get_current_player
 from app.services import replays as replay_service
+from app.services.players import get_player_or_404
 from app.templates import templates
 
 router = APIRouter(tags=["coach"])
@@ -102,3 +105,48 @@ def post_feedback(request: Request, match_uuid: str, point_id: int, form: dict =
     report = coach_service.report_of_point(db, point_id)
     return RedirectResponse(f"/replays/{str(replay.match_uuid).lower()}/coach?player={report.player_id}"
                             f"&version={report.version}", status_code=303)
+
+
+# ---- the trends page: one player across their coached matches (D8) ----
+
+def _trend_player_or_404(db: Session, display_name: str):
+    if not coach_service.coach_enabled():
+        raise HTTPException(status_code=404)
+    return get_player_or_404(db, display_name)
+
+
+@router.get("/players/{display_name}/coach")
+def trend_page(request: Request, display_name: str, version: str | None = None, db: Session = Depends(get_db)):
+    player = _trend_player_or_404(db, display_name)
+    viewer = get_current_player(request, db)
+    data = coach_service.trend_page_data(db, player, _whole(version), viewer.id if viewer is not None else None)
+    data["can_feedback"] = viewer is not None
+    return templates.TemplateResponse(request, "coach/trends.html", {"trends": data})
+
+
+@router.get("/players/{display_name}/coach/prompt")
+def trend_prompt_out(display_name: str, report: str | None = None, db: Session = Depends(get_db)):
+    player = _trend_player_or_404(db, display_name)
+    report_id = _whole(report)
+    data = coach_service.trend_prompt_data(db, report_id) if report_id is not None else None
+    if data is None or data["player"]["id"] != player.id or data["report"] is None:
+        raise HTTPException(status_code=404)
+    return PlainTextResponse(coach_prompt.trend_prompt_out(player.display_name, data["report"]))
+
+
+@router.post("/players/{display_name}/coach/points/{point_id}/feedback")
+def post_trend_feedback(request: Request, display_name: str, point_id: int, form: dict = Depends(feedback_form),
+                        db: Session = Depends(get_db)):
+    player = _trend_player_or_404(db, display_name)
+    viewer = get_current_player(request, db)
+    if viewer is None:
+        raise HTTPException(status_code=403, detail="Log in to give feedback")
+    try:
+        moments, overall = parse_feedback_form(form)
+        coach_service.save_trend_feedback(db, player.id, point_id, viewer.id, moments, overall)
+    except LookupError:
+        raise HTTPException(status_code=404) from None
+    except coach_service.ReportError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    report = coach_service.report_of_point(db, point_id)
+    return RedirectResponse(f"/players/{quote(player.display_name)}/coach?version={report.version}", status_code=303)

@@ -13,6 +13,7 @@ from app.db import SessionLocal, get_db
 from app.models import AccountGroupMember, MatchPlayer, Player
 from app.models.replay import Replay
 from app.replays import layouts
+from app.services import coach as coach_service
 from app.services import postplant_page, postplant_stats, site_health, util_model
 from app.services.account_groups import (
     get_cached_group_views,
@@ -388,6 +389,11 @@ def player_detail(
         context["is_own_account"] = current_player is not None and any(
             m.player_id == current_player.id for m in account_view.members
         )
+        try:
+            context["has_coach_trends"] = bool(coach_service.has_trend_report(db, player.id))
+        except Exception:
+            db.rollback()
+            context["has_coach_trends"] = False  # a missing table or a DB error never costs the page
 
         with span("template_render", phase="render"):
             response = templates.TemplateResponse(request, "players/detail.html", context)

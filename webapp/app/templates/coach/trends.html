@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{# One player's coach trends across their coached matches (app/routers/coach.py trend_page). Context: `trends`
+   (app/services/coach.py trend_page_data, plus can_feedback). Every figure in "seen in K of N matches" is computed
+   from the stored moments, never read from the model's text. Report text is model-written: escaped, never |safe.
+   Feedback is per moment (verdict and note) plus an overall note; area corrections are for single matches only. #}
+{% set who = trends.player.name %}
+{% set base_url = "/players/" ~ (who | urlencode) ~ "/coach" %}
+{% macro clock(i) %}R{{ i.round }}{% if i.t is not none %} {{ "%d:%02d" | format((i.t | int) // 60, (i.t | int) % 60) }}{% endif %}{% endmacro %}
+{% macro feedback_rows(rows) %}{% for f in rows %}<p class="coach-feedback-row"><strong>{{ f.author }}</strong>{% if f.verdict %}: {{ f.verdict | replace("_", " ") }}{% endif %}{% if f.note %} &ndash; {{ f.note }}{% endif %}{% if f.handled %} <span class="muted">(handled)</span>{% endif %}</p>
+{% endfor %}{% endmacro %}
+{% macro trend_card(p, changed) %}
+<article class="coach-point{% if p.disputed %} is-disputed{% endif %}" data-coach-point="{{ p.id }}">
+  <h4>{{ p.title }} <span class="coach-theme">{{ p.theme }}</span>{% if p.disputed %} <span class="coach-disputed">Disputed</span>{% endif %}</h4>
+  <p class="muted coach-seen">seen in {{ p.seen.matches }} of {{ p.seen.of }} matches, {{ p.seen.moments }} moment{{ "" if p.seen.moments == 1 else "s" }}</p>
+  <p>{{ p.body }}</p>
+  {% if changed %}<p class="coach-changed"><strong>{{ (p.direction or "") | capitalize }}</strong>{% if p.measure %} <span class="muted">{{ p.measure | replace("_", " ") }}, oldest to newest:</span>
+    {% for value in (p.measure_values or []) %}<span class="coach-measure-value">{{ value }}</span>{% if not loop.last %} {% endif %}{% endfor %}{% endif %}</p>{% endif %}
+  {% if trends.can_feedback %}<form class="coach-feedback-form" method="post" action="/players/{{ trends.player.name | urlencode }}/coach/points/{{ p.id }}/feedback">{% endif %}
+  {% if p.instances %}<ul class="coach-instances">
+    {% for i in p.instances %}{% set mine = p.mine.get(i.index) if p.mine else none %}<li class="coach-moment">
+      <div><a class="coach-instance" href="{{ i.href }}">{{ i.map or "Match" }} {{ clock(i) }}</a>{% if i.caption %} <span>{{ i.caption }}</span>{% endif %}</div>
+      {{ feedback_rows(i.feedback) }}
+      {% if trends.can_feedback %}<div class="coach-moment-form" role="group" aria-label="Feedback on {{ i.map or 'match' }} {{ clock(i) }}">
+        {% for value, label in (("right", "Right"), ("wrong", "Wrong"), ("correction", "Correction")) %}<label><input type="radio" name="verdict_{{ i.index }}" value="{{ value }}"{% if mine and mine.verdict == value %} checked{% endif %}> {{ label }}</label>
+        {% endfor %}<input type="text" name="note_{{ i.index }}" maxlength="2000" value="{{ mine.note if mine else '' }}" placeholder="What happened at {{ clock(i) }}?" aria-label="Note on {{ i.map or 'match' }} {{ clock(i) }}">
+      </div>{% endif %}
+    </li>
+    {% endfor %}</ul>{% endif %}
+  <div class="coach-feedback" data-coach-feedback>
+    {{ feedback_rows(p.feedback) }}
+    {% if trends.can_feedback %}{% set overall = p.mine.get(none) if p.mine else none %}
+      <label class="coach-overall">Overall<textarea name="note" rows="2" maxlength="2000" placeholder="Anything about this trend as a whole?">{{ overall.note if overall else '' }}</textarea></label>
+      <button type="submit" class="replay-button">Send</button>
+    </form>{% else %}<p class="muted">Log in to give feedback on this trend.</p>{% endif %}
+  </div>
+</article>
+{% endmacro %}
+{% macro section(title, items, changed=false) %}
+<section class="coach-trend-section">
+  <h2>{{ title }}</h2>
+  {% for p in items %}{{ trend_card(p, changed) }}{% else %}<p class="muted">None in this version.</p>{% endfor %}
+</section>
+{% endmacro %}
+
+{% block title %}Coach trends: {{ who | strip_tag }} - {{ site_name }}{% endblock %}
+
+{% block content %}
+<div class="page-wide">
+<h1>Coach trends: {{ who | strip_tag }}</h1>
+<p><a href="/players/{{ who | urlencode }}">Back to the player page</a></p>
+{% set r = trends.report %}
+{% if r is none %}
+<p class="muted">There is no trend report for {{ who | strip_tag }} yet.</p>
+{% else %}
+<div class="scope-toggle coach-versions">
+  {% for v in r.versions %}<a class="scope-toggle-btn{{ ' active' if v == r.version else '' }}" href="{{ base_url }}?version={{ v }}">Version {{ v }}</a>
+  {% endfor %}
+</div>
+<p class="muted">Version {{ r.version }}{% if r.created %}, {{ r.created }}{% endif %} &middot; playbook version {{ r.playbook_version }} &middot; model {{ r.model }}
+  &middot; <a href="{{ base_url }}/prompt?report={{ r.id }}">Prompt out</a></p>
+{% if r.out_of_date %}<p class="coach-out-of-date"><strong>Out of date:</strong> {{ who | strip_tag }} has a coached replay newer than the matches this report covers.</p>{% endif %}
+<section class="coach-covered">
+  <h2>Matches covered</h2>
+  <ol>
+    {% for m in r.matches %}<li>{% if m.uuid %}<a href="/replays/{{ m.uuid }}/coach?player={{ trends.player.id }}">{{ m.map or "Match" }}</a>{% else %}{{ m.map or "Match" }}{% endif %}, {{ m.played_at }}{% if m.won is not none %}, {{ "won" if m.won else "lost" }}{% endif %}</li>
+    {% endfor %}
+  </ol>
+</section>
+{{ section("Recurring strengths", r.good) }}
+{{ section("To improve", r.improve) }}
+{{ section("Changed", r.changed, true) }}
+{% endif %}
+</div>
+{% endblock %}
