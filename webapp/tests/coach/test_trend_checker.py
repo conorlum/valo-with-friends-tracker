@@ -1,0 +1,308 @@
+"""check_trend: a trend across several matches, each instance held to the single-match rules against its own
+match, the text to the union of what the trend cites (coach-trends plan, rules R5-R8)."""
+
+from copy import deepcopy
+
+import pytest
+
+from app.coach import areas, checker, query, snapshot, trends
+from tests.coach import toys
+from tests.coach.test_runner import SHARES
+from tests.coach.test_snapshot import CONTEXT
+from tests.coach.test_trends_brief import DIES, KILLS, PLAYER_ID, PLAYER_NAME, UTIL, match_data
+
+THEMES = ("trading", "rotation")
+
+
+@pytest.fixture(autouse=True)
+def toy_areas(monkeypatch):
+    monkeypatch.setattr(areas, "callouts", lambda map_name, table=None: toys.CALLOUTS["Toy"])
+
+
+def two_round_data(uuid):
+    blobs = {1: toys.round_blob({**toys.ten(), 0: (5000, 5000)}, kills=DIES, n=1),
+             2: toys.round_blob({**toys.ten(), 0: (5000, 5000)}, kills=DIES, n=2)}
+    context = deepcopy(CONTEXT)
+    context["match"] = {**context["match"], "uuid": uuid, "rounds": [1, 2]}
+    context["rounds"] = {str(n): {"db": {"winner": "team2"}, "stats": {"0": {"impact": -250}}, "kills": {}}
+                         for n in (1, 2)}
+    return snapshot.assemble(context, blobs, {n: ("ok", False, SHARES) for n in (1, 2)}, util=None)
+
+
+def build(tmp_path, specs):
+    return {k: trends.prepare_match(tmp_path, k, data, PLAYER_ID, PLAYER_NAME)[0]
+            for k, data in enumerate(specs, start=1)}
+
+
+@pytest.fixture
+def three(tmp_path):
+    return build(tmp_path, [match_data("u-a", DIES), match_data("u-b", DIES, UTIL), match_data("u-c", DIES)])
+
+
+@pytest.fixture
+def mixed(tmp_path):
+    return build(tmp_path, [match_data("u-a", DIES), match_data("u-b", KILLS, UTIL), match_data("u-c", DIES)])
+
+
+def ask(run, cmd, *words):
+    answer = query.run(run.snap, run.directory, cmd, list(words))
+    assert "error" not in answer, answer
+    return trends.cite(run.k, answer["id"]), answer
+
+
+def inject(run, kind, result, round_n=1):
+    """A flag the runner would have logged (the checker trusts exactly these)."""
+    return trends.cite(run.k, trends._log_flag(run.directory, run.flags, round_n, kind,
+                                               {"round": round_n, "kind": kind, **result}))
+
+
+def area_fact(run, name):
+    return inject(run, "util_fact", {"area": {"name": name, "path": [name]}})
+
+
+def counts_cite(run):
+    raw = next(i for i, e in run.flags.items() if e["result"].get("kind") == "match_counts")
+    return trends.cite(run.k, raw)
+
+
+def logs_of(runs):
+    return {k: checker.trusted_log(query.read_log(r.directory), r.snap, r.flags) for k, r in runs.items()}
+
+
+def inst(k, evidence, caption="", t=20.0, round_n=1):
+    return {"match": k, "round": round_n, "t": t, "caption": caption, "evidence": list(evidence)}
+
+
+def where_instances(runs, ks=(1, 2, 3)):
+    return [inst(k, [ask(runs[k], "where", "1", "19.5")[0]]) for k in ks]
+
+
+def trend(instances, **over):
+    base = {"polarity": "good", "theme": "trading", "title": "Stayed in the fight",
+            "body": "Seen in 3 of 3 matches, 3 moments.", "instances": instances}
+    return {**base, **over}
+
+
+def check(runs, t, n=3):
+    return checker.check_trend(t, runs, logs_of(runs), THEMES, n)
+
+
+def test_a_good_trend_with_one_moment_in_each_match_passes(three):
+    t = trend(where_instances(three))
+    assert check(three, t) == []
+    assert "measure_values" not in t
+
+
+def test_an_unrelated_number_in_the_body_still_fails(three):
+    found = check(three, trend(where_instances(three), body="Seen in 3 of 3 matches, 3 moments. You took 7 of them."))
+    assert any("number 7" in p for p in found), found
+
+
+def test_a_trend_in_two_matches_needs_three(three):
+    found = check(three, trend(where_instances(three, (1, 2)), body="Seen in 2 of 3 matches, 2 moments."))
+    assert any("a trend needs 3" in p for p in found), found
+
+
+def test_the_text_counts_must_equal_the_trends(three):
+    instances = where_instances(three)
+    assert check(three, trend(instances, body="Seen in 3 of 5 matches, 3 moments."), n=5) == []
+    wrong_k = check(three, trend(instances, body="Seen in 4 of 5 matches, 3 moments."), n=5)
+    assert any("4 of 5 matches" in p for p in wrong_k), wrong_k
+    wrong_n = check(three, trend(instances, body="Seen in 3 of 4 matches, 3 moments."))
+    assert any("3 of 4 matches" in p for p in wrong_n), wrong_n
+    wrong_m = check(three, trend(instances, body="Seen in 3 of 3 matches, 5 moments."))
+    assert any("5 moments" in p for p in wrong_m), wrong_m
+    wrong_in = check(three, trend(instances, body="It happened in 2 matches, 3 moments."))
+    assert any("in 2 matches" in p for p in wrong_in), wrong_in
+    assert check(three, trend(instances, body="It happened in three matches, three moments.")) == []
+
+
+def test_evidence_from_another_match_fails_that_instance(three):
+    instances = where_instances(three)
+    assert check(three, trend(instances)) == []
+    instances[1]["evidence"] = [instances[0]["evidence"][0]]       # match 1's answer on a match 2 instance
+    found = check(three, trend(instances))
+    assert any("from match 1, not match 2" in p for p in found), found
+
+
+def test_evidence_about_another_round_fails_as_in_a_single_match(tmp_path):
+    runs = build(tmp_path, [match_data("u-a", DIES), two_round_data("u-b"), match_data("u-c", DIES)])
+    instances = where_instances(runs)
+    instances[1]["evidence"] = [ask(runs[2], "where", "2", "19.5")[0]]
+    found = check(runs, trend(instances))
+    assert any(p.startswith("instance 2:") and "is about round 2, not round 1" in p for p in found), found
+
+
+def test_an_improve_trend_needs_a_knew_answer_in_each_instance(three):
+    def knew(k):
+        return ask(three[k], "knew", "1", "15", "A")[0]
+
+    instances = [inst(k, [ask(three[k], "where", "1", "19.5")[0], knew(k)]) for k in (1, 2, 3)]
+    assert check(three, trend(instances, polarity="improve")) == []
+    instances[1]["evidence"] = instances[1]["evidence"][:1]
+    found = check(three, trend(instances, polarity="improve"))
+    assert any(p.startswith("instance 2: a mistake must cite a knew answer") for p in found), found
+    assert not any(p.startswith("instance 1:") or p.startswith("instance 3:") for p in found)
+    assert check(three, trend(instances)) == []                       # a good trend asks no knew answer
+
+
+def test_captions_are_held_to_their_own_instances_areas(three):
+    a, b, c = (area_fact(three[1], "A Site"), area_fact(three[2], "B Site"), area_fact(three[3], "Mid Courtyard"))
+    again = area_fact(three[1], "A Site")
+    kinds = {"body": "Seen in 3 of 3 matches, 4 moments."}
+    ok = [inst(1, [a], "You held A Site."), inst(2, [b], "You held B Site."),
+          inst(1, [again], "You held A Site."), inst(3, [c], "You held Mid Courtyard.")]
+    assert check(three, trend(ok, **kinds)) == []
+    swapped = deepcopy(ok)
+    swapped[0]["caption"], swapped[1]["caption"] = "You held B Site.", "You held A Site."
+    found = check(three, trend(swapped, **kinds))
+    assert any(p.startswith("instance 1 caption:") and "B Site" in p for p in found), found
+    assert any(p.startswith("instance 2 caption:") and "A Site" in p for p in found), found
+    assert not any(p.startswith("instance 3") or p.startswith("instance 4") for p in found), found
+
+
+def test_a_distance_only_another_match_measured_is_refused_in_a_caption_but_not_the_body(three):
+    ref, answer = ask(three[1], "distance", "1", "19.5", three[1].snap.names[0], three[1].snap.names[1])
+    metres = f"{answer['metres']:g}"
+    instances = [inst(1, [ref]), inst(2, [ask(three[2], "where", "1", "19.5")[0]], f"They were {metres} m away."),
+                 inst(3, [ask(three[3], "where", "1", "19.5")[0]])]
+    found = check(three, trend(instances))
+    assert any(p.startswith("instance 2 caption:") and "distance" in p for p in found), found
+    instances[1]["caption"] = ""
+    body = f"Seen in 3 of 3 matches, 3 moments. They were {metres} m away."
+    assert check(three, trend(instances, body=body)) == []
+
+
+def test_a_body_may_name_areas_grounded_in_different_matches(three):
+    a, b = area_fact(three[1], "A Site"), area_fact(three[2], "B Site")
+    instances = [inst(1, [a]), inst(2, [b]), inst(3, [area_fact(three[3], "A Site")])]
+    body = "You held A Site and B Site. Seen in 3 of 3 matches, 3 moments."
+    assert check(three, trend(instances, body=body)) == []
+    found = check(three, trend(instances, body="You held Mid Courtyard. Seen in 3 of 3 matches, 3 moments."))
+    assert any("the area Mid Courtyard" in p for p in found), found
+
+
+FIGHT = {"t0": 10.0, "subject": 0, "enemy": "the enemy Raze", "enemy_gun": "Bucky", "my_gun": "Vandal",
+         "known": {"how": "heard", "t": 7, "before_s": 3}, "won": True, "kill_weapon": None, "death": None}
+
+
+def test_a_shared_gun_claim_needs_one_matchs_supporting_fight(three):
+    def knew(k):
+        return ask(three[k], "knew", "1", "15", "A")[0]
+
+    fight = inject(three[1], "fight_fact", FIGHT)
+    instances = [inst(1, [knew(1), fight]), inst(1, [knew(1)], t=21.0), inst(2, [knew(2)]), inst(3, [knew(3)])]
+    body = "The enemy had a Bucky. Seen in 3 of 3 matches, 4 moments."
+    assert check(three, trend(instances, polarity="improve", body=body)) == []
+    instances[0]["evidence"] = [knew(1)]
+    found = check(three, trend(instances, polarity="improve", body=body))
+    assert any(p.startswith("body: names the enemy's Bucky") for p in found), found
+
+
+def round_data(uuid, n):
+    blobs = {n: toys.round_blob({**toys.ten(), 0: (5000, 5000)}, kills=DIES, n=n)}
+    for player in blobs[n]["players"]:                  # the player's team attacks here and defended elsewhere
+        player["side"] = {"A": "B", "B": "A"}.get(player.get("side"), player.get("side"))
+    context = deepcopy(CONTEXT)
+    context["match"] = {**context["match"], "uuid": uuid, "rounds": [n]}
+    context["rounds"] = {str(n): {"db": {"winner": "team2"}, "stats": {"0": {"impact": -250}}, "kills": {}}}
+    return snapshot.assemble(context, blobs, {n: ("ok", False, SHARES)}, util=None)
+
+
+def test_a_shared_gun_claim_no_match_supports_fails_across_sides(tmp_path):
+    runs = build(tmp_path, [match_data("u-a", DIES), round_data("u-b", 13), match_data("u-c", DIES)])
+    sides = [runs[k].snap.view(r).side(runs[k].slot) for k, r in ((1, 1), (2, 13), (3, 1))]
+    assert sides[0] != sides[1], sides
+    instances = []
+    for k, r in ((1, 1), (2, 13), (3, 1)):
+        side = runs[k].snap.view(r).side(runs[k].slot)
+        instances.append(inst(k, [ask(runs[k], "knew", str(r), "15", side)[0]], round_n=r))
+    body = "The enemy had a Bucky. Seen in 3 of 3 matches, 3 moments."
+    found = check(runs, trend(instances, polarity="improve", body=body))
+    assert sum(p.startswith("body: names the enemy's Bucky") for p in found) == 1, found
+
+
+def test_changed_trends_need_a_measure_from_the_counts(mixed):
+    instances = where_instances(mixed, (1, 2))
+    evidence = [counts_cite(r) for r in mixed.values()]
+    base = {"polarity": "changed", "direction": "better", "measure": "deaths", "evidence": evidence,
+            "body": "Deaths fell in 2 of 3 matches, 2 moments."}
+    t = trend(instances, **base)
+    assert check(mixed, t) == []
+    assert t["measure_values"] == [1, 0, 1]
+    for measure in ("match", "kind", "nonsense", None):
+        found = check(mixed, trend(instances, **{**base, "measure": measure}))
+        assert any("is not one of the per-match counts" in p for p in found), (measure, found)
+
+
+def test_a_changed_trends_figures_are_the_measure_values(mixed):
+    ref, answer = ask(mixed[1], "distance", "1", "19.5", mixed[1].snap.names[0], mixed[1].snap.names[1])
+    instances = [inst(1, [ref]), where_instances(mixed, (2,))[0]]
+    evidence = [counts_cite(r) for r in mixed.values()]
+    base = {"polarity": "changed", "direction": "worse", "measure": "deaths", "evidence": evidence}
+    tail = "in 2 of 3 matches, 2 moments."
+    assert check(mixed, trend(instances, **base, body=f"Deaths went 1, 0, 1 {tail}")) == []
+    assert check(mixed, trend(instances, **base, body=f"The second match had 0 deaths {tail}")) == []
+    stray = check(mixed, trend(instances, **base, body=f"Deaths hit 97 {tail}"))
+    assert any("number 97" in p for p in stray), stray
+    metres = f"{answer['metres']:g}"
+    assert check(mixed, trend(instances, **base, body=f"One death was {metres} m away {tail}")) == []
+    bare = check(mixed, trend(instances, **base, body=f"Deaths were {metres} {tail}"))
+    assert any(f"number {metres}" in p for p in bare), bare
+
+
+def test_a_flag_count_that_disappeared_is_zero(mixed):
+    instances = where_instances(mixed, (1, 2))
+    evidence = [counts_cite(r) for r in mixed.values()]
+    t = trend(instances, polarity="changed", direction="better", measure="flags.first_death", evidence=evidence,
+              body="First deaths went from 1 to 0 in 2 of 3 matches, 2 moments.")
+    assert check(mixed, t) == []
+    assert t["measure_values"][0] == 1 and t["measure_values"][1] == 0
+
+
+def test_a_changed_trend_needs_every_matchs_counts_and_two_matches(mixed):
+    instances = where_instances(mixed, (1, 2))
+    evidence = [counts_cite(r) for r in mixed.values()]
+    base = {"polarity": "changed", "direction": "better", "measure": "deaths",
+            "body": "Deaths fell in 2 of 3 matches, 2 moments."}
+    found = check(mixed, trend(instances, **base, evidence=evidence[:2]))
+    assert any("missing the counts of match 3" in p for p in found), found
+    found = check(mixed, trend(instances, **base))
+    assert any("missing the counts of match 1" in p for p in found), found
+    found = check(mixed, trend(instances[:1], **{**base, "body": "Deaths fell in 1 of 3 matches, 1 moment."},
+                               evidence=evidence))
+    assert any("at least 2 matches" in p for p in found), found
+
+
+def test_direction_belongs_to_changed_trends_only(mixed, three):
+    found = check(three, trend(where_instances(three), direction="better"))
+    assert any("direction" in p for p in found), found
+    evidence = [counts_cite(r) for r in mixed.values()]
+    found = check(mixed, trend(where_instances(mixed, (1, 2)), polarity="changed", measure="deaths",
+                               evidence=evidence, body="Deaths fell in 2 of 3 matches, 2 moments."))
+    assert any("direction" in p for p in found), found
+
+
+def test_other_trends_may_omit_evidence_but_what_they_cite_must_be_trusted(three):
+    assert check(three, trend(where_instances(three), evidence=[counts_cite(three[1])])) == []
+    found = check(three, trend(where_instances(three), evidence=["m1-q999"]))
+    assert any("m1-q999" in p for p in found), found
+
+
+def test_an_instance_needs_a_match_and_prefixed_evidence(three):
+    instances = where_instances(three)
+    instances[0]["match"] = 9
+    instances[1]["evidence"] = ["q1"]
+    found = check(three, trend(instances))
+    assert any(p.startswith("instance 1: match must be") for p in found), found
+    assert any(p.startswith("instance 2:") and "'q1'" in p for p in found), found
+
+
+def test_a_log_line_edited_by_hand_is_not_evidence(three):
+    instances = where_instances(three)
+    path = three[2].directory / query.LOG
+    text = path.read_text(encoding="utf-8")
+    assert '"alive":true' in text
+    path.write_text(text.replace('"alive":true', '"alive":false'), encoding="utf-8")
+    found = check(three, trend(instances))
+    assert any(p.startswith("instance 2:") and "could not be reproduced" in p for p in found), found

@@ -243,6 +243,15 @@ class _Cited:
         self.rounds: set[int] = set()
         self.tallies: set[int] = set()
 
+    def merge(self, other: "_Cited") -> None:
+        for name in ("numbers", "shares", "times", "metres", "square_metres", "percentiles", "seconds"):
+            getattr(self, name).extend(getattr(other, name))
+        self.pairs |= other.pairs
+        self.areas |= other.areas
+        self.rounds |= other.rounds
+        self.tallies |= other.tallies
+        self.moments.update(other.moments)
+
 
 def _collect(value, key, cited: _Cited, source: tuple[str, int, float | None, int], hidden: frozenset) -> None:
     """`hidden`: players whose place this answer may not ground (an enemy the side could not see)."""
@@ -647,34 +656,23 @@ def shape_problems(point, snap, themes: tuple[str, ...]) -> list[str]:
     return problems
 
 
-def check_point(point: dict, log: dict[str, dict], snap, themes: tuple[str, ...], slot: int) -> list[str]:
-    if not isinstance(point, dict):
-        return ["the point is not an object"]
+def _check_instances(point: dict, items: list, log: dict[str, dict], snap, slot: int):
+    """The per-instance rules for `items`, a list of (global_index, instance). The index labels the instance
+    and keys its moment, so a trend can check one match's instances apart from the rest. Returns (problems,
+    cited, moments, round_evidence, per_instance); per_instance[index] holds only that instance's own answers."""
     problems = []
     polarity = point.get("polarity")
-    if polarity not in POLARITIES:
-        problems.append(f"polarity must be one of {POLARITIES}")
-    if point.get("theme") not in themes:
-        problems.append(f"theme {point.get('theme')!r} is not in the playbook's themes {themes}")
-    for key in ("title", "body"):
-        if not isinstance(point.get(key), str) or not point[key].strip():
-            problems.append(f"{key} is empty")
-    if isinstance(point.get("title"), str) and len(point["title"].strip()) > TITLE_MAX:
-        problems.append(f"title is over {TITLE_MAX} characters")
-    instances = point.get("instances") if isinstance(point.get("instances"), list) else []
-    if not instances:
-        problems.append("the point has no instances")
     cited = _Cited()
-    cited.tallies.add(len(instances))
-    captions = []
+    cited.tallies.add(len(items))
+    per_instance: dict[int, _Cited] = {}
     round_evidence = {}
     moments = []
-    for i, inst in enumerate(instances):
+    for i, inst in items:
         label = f"instance {i + 1}"
         if not isinstance(inst, dict):
             problems.append(f"{label} is not an object")
             continue
-        captions.append(str(inst.get("caption") or ""))
+        caption = str(inst.get("caption") or "")
         n, t = inst.get("round"), inst.get("t")
         if isinstance(n, bool) or not isinstance(n, int):
             problems.append(f"{label}: round must be a whole number, got {n!r}")
@@ -690,11 +688,11 @@ def check_point(point: dict, log: dict[str, dict], snap, themes: tuple[str, ...]
         if len(spans) > 1 and not t <= spans[1] <= t + SPAN_MAX_S:
             problems.append(f"{label}: t1 must be within {SPAN_MAX_S:g} s after t")
             continue
-        cited.rounds.add(n)
-        cited.moments[i] = (n, t, spans[-1])
-        cited.tallies.add(len(cited.rounds))
-        cited.times.extend(float(v) for v in spans)          # "0:20"
-        cited.seconds.extend(float(v) for v in spans)        # "at 20 s", "from 20 to 25 s": never a bare number
+        own = _Cited()
+        own.rounds.add(n)
+        own.moments[i] = (n, t, spans[-1])
+        own.times.extend(float(v) for v in spans)          # "0:20"
+        own.seconds.extend(float(v) for v in spans)        # "at 20 s", "from 20 to 25 s": never a bare number
         side = snap.view(n).side(slot)
         guarded = polarity == "improve" and "team_knowledge" not in snap.gaps(n)
         ids = inst.get("evidence")
@@ -743,13 +741,16 @@ def check_point(point: dict, log: dict[str, dict], snap, themes: tuple[str, ...]
                         and _unseen_enemy(snap, n, side, result.get("enemy"), float(result["g"]))):
                     result = {key: value for key, value in result.items() if key != "metres"}
                 source = (cmd, n, asked if type(asked) in (int, float) else None, i)
-                _collect(result, None, cited, source, hidden)
-                cited.pairs |= _pairs(entry)
+                _collect(result, None, own, source, hidden)
+                own.pairs |= _pairs(entry)
+        cited.merge(own)
+        cited.tallies.add(len(cited.rounds))
+        per_instance[i] = own
         round_evidence.setdefault(n, []).extend(entries)
-        moments.append((label, n, t, inst.get("t1"), side, captions[-1], entries))
+        moments.append((label, n, t, inst.get("t1"), side, caption, entries))
         if polarity == "improve":
             if "team_knowledge" in snap.gaps(n):
-                if NO_KNOWLEDGE_NOTE not in captions[-1].lower():
+                if NO_KNOWLEDGE_NOTE not in caption.lower():
                     problems.append(f"{label}: round {n} has no team-knowledge data; the caption must say "
                                     f"'({NO_KNOWLEDGE_NOTE})'")
             else:
@@ -757,13 +758,15 @@ def check_point(point: dict, log: dict[str, dict], snap, themes: tuple[str, ...]
                            and t - KNEW_WINDOW_S <= float(e["result"]["t"]) <= t for e in entries):
                     problems.append(f"{label}: a mistake must cite a knew answer for side {side} in round {n}, "
                                     f"asked for a time from {max(0.0, t - KNEW_WINDOW_S)} to {t}")
-    text = " ".join([str(point.get("title") or ""), str(point.get("body") or "")] + captions)
-    if len(text) > BODY_MAX:
-        return problems + [f"the text is over {BODY_MAX} characters"]
-    # Title/body claims apply to each moment; captions apply only to their own instance.
-    claims = _ability_claims("\n".join([str(point.get("title") or ""), str(point.get("body") or "")]))
+    return problems, cited, moments, round_evidence, per_instance
+
+
+def _ability_problems(point, moments, round_evidence, snap, shared: bool = True, captions: bool = True) -> list[str]:
+    """Title/body claims apply to each moment; captions apply only to their own instance."""
+    claims = _ability_claims("\n".join([str(point.get("title") or ""), str(point.get("body") or "")])) if shared else {}
+    problems = []
     for label, n, t, t1, side, caption, entries in moments:
-        caption_claims = _ability_claims(caption)
+        caption_claims = _ability_claims(caption) if captions else {}
         for ability in sorted(claims.keys() | caption_claims.keys()):
             supported = True
             for requirements, evidence in ((claims.get(ability, []), round_evidence[n]),
@@ -776,6 +779,47 @@ def check_point(point: dict, log: dict[str, dict], snap, themes: tuple[str, ...]
             if not supported:
                 problems.append(f"{label}: says {ability} located enemies in round {n}, "
                                 "but no cited knew signal shows it")
+    return problems
+
+
+def _check_shared_claims(point, moments, round_evidence, snap, slot: int) -> list[str]:
+    """What the title and body claim, per moment: abilities, guns, the item held at death."""
+    improve = point.get("polarity") == "improve"
+    return (_ability_problems(point, moments, round_evidence, snap, captions=False)
+            + _gun_problems(point, moments, improve, snap, slot)
+            + _held_at_death_problems(point, moments, snap, slot))
+
+
+def _check_caption_claims(moments, round_evidence, snap) -> list[str]:
+    """What each caption claims about abilities, against its own instance's answers only."""
+    return _ability_problems({}, moments, round_evidence, snap, shared=False)
+
+
+def check_point(point: dict, log: dict[str, dict], snap, themes: tuple[str, ...], slot: int) -> list[str]:
+    if not isinstance(point, dict):
+        return ["the point is not an object"]
+    problems = []
+    polarity = point.get("polarity")
+    if polarity not in POLARITIES:
+        problems.append(f"polarity must be one of {POLARITIES}")
+    if point.get("theme") not in themes:
+        problems.append(f"theme {point.get('theme')!r} is not in the playbook's themes {themes}")
+    for key in ("title", "body"):
+        if not isinstance(point.get(key), str) or not point[key].strip():
+            problems.append(f"{key} is empty")
+    if isinstance(point.get("title"), str) and len(point["title"].strip()) > TITLE_MAX:
+        problems.append(f"title is over {TITLE_MAX} characters")
+    instances = point.get("instances") if isinstance(point.get("instances"), list) else []
+    if not instances:
+        problems.append("the point has no instances")
+    found, cited, moments, round_evidence, _ = _check_instances(point, list(enumerate(instances)), log, snap, slot)
+    problems += found
+    captions = [str(inst.get("caption") or "") for inst in instances if isinstance(inst, dict)]
+    text = " ".join([str(point.get("title") or ""), str(point.get("body") or "")] + captions)
+    if len(text) > BODY_MAX:
+        return problems + [f"the text is over {BODY_MAX} characters"]
+    # Title/body claims apply to each moment; captions apply only to their own instance.
+    problems += _ability_problems(point, moments, round_evidence, snap)
     area_names = snap.view(snap.round_numbers[0]).area_names() if snap.round_numbers else []
     improve = polarity == "improve"
     point_text = " ".join(str(point.get(key) or "") for key in ("title", "body"))
@@ -786,3 +830,224 @@ def check_point(point: dict, log: dict[str, dict], snap, themes: tuple[str, ...]
     problems += _gun_problems(point, moments, improve, snap, slot)
     problems += _held_at_death_problems(point, moments, snap, slot)
     return problems + _text_problems(text, cited, snap.names)
+
+
+_TREND_POLARITIES = ("good", "improve", "changed")
+_SMALL = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+          "nine": 9, "ten": 10}
+_SMALL_NUMBER = r"(\d+|" + "|".join(_SMALL) + r")"
+_OF_MATCHES = re.compile(r"(?<![\w.#])" + _SMALL_NUMBER + r"\s+of\s+" + _SMALL_NUMBER + r"\s+matches(?!\w)", re.IGNORECASE)
+_IN_MATCHES = re.compile(r"(?<![\w.#])in\s+" + _SMALL_NUMBER + r"\s+matches(?!\w)", re.IGNORECASE)
+_MOMENTS = re.compile(r"(?<![\w.#])" + _SMALL_NUMBER + r"\s+moments?(?!\w)", re.IGNORECASE)
+TREND_MIN_MATCHES = 3
+
+
+def _small(word: str) -> int:
+    return int(word) if word.isdigit() else _SMALL[word.lower()]
+
+
+def _count_problems(text: str, k: int, m: int, n: int) -> tuple[list[str], str]:
+    """The text's own counts, checked against the trend: "<a> of <b> matches" (a = K, b = n), "in <a> matches"
+    (a = K) and "<a> moments" (a = M). Each phrase is replaced by a space so the number check never sees it."""
+    problems = []
+
+    def of_matches(found):
+        a, b = _small(found.group(1)), _small(found.group(2))
+        if a != k or b != n:
+            problems.append(f"the count '{found.group(0)}' is wrong: the trend is in {k} of {n} matches")
+        return " "
+
+    def in_matches(found):
+        if _small(found.group(1)) != k:
+            problems.append(f"the count '{found.group(0)}' is wrong: the trend is in {k} matches")
+        return " "
+
+    def moments(found):
+        if _small(found.group(1)) != m:
+            problems.append(f"the count '{found.group(0)}' is wrong: the trend has {m} moments")
+        return " "
+
+    text = _OF_MATCHES.sub(of_matches, text)
+    text = _IN_MATCHES.sub(in_matches, text)
+    return problems, _MOMENTS.sub(moments, text)
+
+
+def _bare_number_problems(text: str, values: list[float], names: dict) -> tuple[list[str], str]:
+    """A changed trend's bare numbers are checked against the measure's per-match values only, then removed.
+    A figure with a unit, a time, a round, a count like 2v1 or a percentile is left for `_text_problems`."""
+    text = _strip_names(text, names)
+    protected = []
+    for pattern in (_UNIT_RANGE, _UNIT_ONE, _CLOCK, _VERSUS, _ORDINAL, _PERCENTILE, _ROUND, _ROUNDS, _FIFTY, _TAGGED):
+        protected += [found.span() for found in pattern.finditer(text)]
+    problems, out, last = [], [], 0
+    for found in _NUMBER.finditer(text):
+        start, end = found.span()
+        if any(a <= start < b for a, b in protected):
+            continue
+        out.append(text[last:start])
+        last = end
+        if not any(abs(float(found.group(0)) - v) < 0.051 for v in values):
+            problems.append(f"the number {found.group(0)} is not the measure's value in any match")
+    out.append(text[last:])
+    return problems, " ".join(out) if len(out) > 1 else text
+
+
+def _cite_problems(ids, k_expected, n: int, logs: dict, label: str, strip: bool):
+    """Parse each cited id; returns (problems, raw ids that belong to match k_expected, or all when None)."""
+    from app.coach import trends
+
+    problems, raw = [], []
+    for log_id in ids:
+        parsed = trends.parse_cite(log_id)
+        if parsed is None:
+            problems.append(f"{label}: {log_id!r} is not a cited id like m1-q3")
+        elif not 1 <= parsed[0] <= n:
+            problems.append(f"{label}: {log_id} is from match {parsed[0]}, which is not one of the {n} matches")
+        elif k_expected is not None and parsed[0] != k_expected:
+            problems.append(f"{label}: {log_id} is from match {parsed[0]}, not match {k_expected}")
+        elif parsed[1] not in logs.get(parsed[0], {}):
+            problems.append(f"{label}: {log_id} is not in match {parsed[0]}'s log, or its answer could not be "
+                            "reproduced")
+        else:
+            raw.append(parsed[1])
+    return problems, raw
+
+
+def check_trend(trend: dict, runs: dict, logs: dict, themes: tuple[str, ...], n: int) -> list[str]:
+    """A trend across n matches: `runs[k]` is the match's MatchRun, `logs[k]` its trusted log. Every instance is
+    held to the single-match rules against its own match, text to the union of what the trend cites."""
+    from app.coach import trends
+
+    if not isinstance(trend, dict):
+        return ["the trend is not an object"]
+    problems = []
+
+    def add(found):
+        for problem in found:
+            if problem not in problems:
+                problems.append(problem)
+
+    polarity = trend.get("polarity")
+    changed = polarity == "changed"
+    if polarity not in _TREND_POLARITIES:
+        problems.append(f"polarity must be one of {_TREND_POLARITIES}")
+    if changed:
+        if trend.get("direction") not in ("better", "worse"):
+            problems.append("a changed trend needs a direction, better or worse")
+    elif "direction" in trend:
+        problems.append("only a changed trend has a direction")
+    if trend.get("theme") not in themes:
+        problems.append(f"theme {trend.get('theme')!r} is not in the playbook's themes {themes}")
+    for key in ("title", "body"):
+        if not isinstance(trend.get(key), str) or not trend[key].strip():
+            problems.append(f"{key} is empty")
+    if isinstance(trend.get("title"), str) and len(trend["title"].strip()) > TITLE_MAX:
+        problems.append(f"title is over {TITLE_MAX} characters")
+    instances = trend.get("instances") if isinstance(trend.get("instances"), list) else []
+    if not instances:
+        problems.append("the trend has no instances")
+
+    # Which match each instance belongs to, and its evidence with the match prefix taken off.
+    by_match: dict[int, list] = {}
+    captions = {}
+    for i, inst in enumerate(instances):
+        label = f"instance {i + 1}"
+        if not isinstance(inst, dict):
+            problems.append(f"{label} is not an object")
+            continue
+        captions[i] = str(inst.get("caption") or "")
+        k = inst.get("match")
+        if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= n or k not in runs:
+            problems.append(f"{label}: match must be a whole number from 1 to {n}, got {k!r}")
+            continue
+        ids = inst.get("evidence")
+        if not isinstance(ids, list) or any(not isinstance(log_id, str) for log_id in ids):
+            problems.append(f"{label}: evidence must be a list of log ids")
+            raw = []
+        else:
+            found, raw = _cite_problems(ids, k, n, logs, label, True)
+            problems += found
+            if not ids:
+                problems.append(f"{label}: cites no evidence")
+        by_match.setdefault(k, []).append((i, {key: value for key, value in inst.items() if key != "match"}
+                                           | {"evidence": raw}))
+    matches = sorted(by_match)
+    K, M = len(matches), sum(len(items) for items in by_match.values())
+
+    point = {**trend, "polarity": "improve" if polarity == "improve" else "good"}
+    improve = polarity == "improve"
+    merged, per_instance, instance_names, instance_areas = _Cited(), {}, {}, {}
+    all_names: dict = {}
+    all_areas: list[str] = []
+    pooled = []
+    for k in matches:
+        run, log = runs[k], logs.get(k, {})
+        found, cited, moments, round_evidence, own = _check_instances(point, by_match[k], log, run.snap, run.slot)
+        add(found)
+        merged.merge(cited)
+        per_instance.update(own)
+        area_names = run.snap.view(run.snap.round_numbers[0]).area_names() if run.snap.round_numbers else []
+        for i, _ in by_match[k]:
+            instance_names[i], instance_areas[i] = run.snap.names, area_names
+        all_names.update({(k, slot): name for slot, name in run.snap.names.items()})
+        all_areas += [area for area in area_names if area not in all_areas]
+        shared = _check_shared_claims(point, moments, round_evidence, run.snap, run.slot)
+        add(p for p in shared if not p.startswith(("title", "body")))
+        # the claim itself is the key: a message's per-match detail (the side) must not tell matches apart
+        pooled.append({re.sub(r"which side \w+ had", "which your side had", p)
+                       for p in shared if p.startswith(("title", "body"))})
+        add(_check_caption_claims(moments, round_evidence, run.snap))
+    if pooled:
+        add(sorted(set.intersection(*pooled)))              # a shared claim fails only if no match supports it
+    all_areas.sort(key=len, reverse=True)
+
+    text = " ".join([str(trend.get("title") or ""), str(trend.get("body") or "")] + list(captions.values()))
+    if len(text) > BODY_MAX:
+        return problems + [f"the text is over {BODY_MAX} characters"]
+
+    evidence = trend.get("evidence")
+    counts_ids: dict[int, dict] = {}
+    if evidence is not None:
+        if not isinstance(evidence, list) or any(not isinstance(log_id, str) for log_id in evidence):
+            problems.append("evidence must be a list of log ids")
+        else:
+            found, _ = _cite_problems(evidence, None, n, logs, "evidence", False)
+            problems += found
+            for log_id in evidence:
+                parsed = trends.parse_cite(log_id)
+                entry = logs.get(parsed[0], {}).get(parsed[1]) if parsed and 1 <= parsed[0] <= n else None
+                if entry and entry["cmd"] == "flag" and entry["result"].get("kind") == "match_counts" \
+                        and entry["result"].get("match") == parsed[0]:
+                    counts_ids[parsed[0]] = entry["result"]
+
+    title_body = " ".join(str(trend.get(key) or "") for key in ("title", "body"))
+    found, title_body = _count_problems(title_body, K, M, n)
+    add(found)
+    if changed:
+        if K < 2:
+            problems.append(f"a changed trend needs instances in at least 2 matches, got {K}")
+        measure = trend.get("measure")
+        values = []
+        if measure not in trends.MEASURES:
+            problems.append(f"measure {measure!r} is not one of the per-match counts {trends.MEASURES}")
+        else:
+            for k in range(1, n + 1):
+                value = counts_ids.get(k, {}).get(measure)
+                if k not in counts_ids or isinstance(value, bool) or not isinstance(value, (int, float)):
+                    problems.append(f"the evidence is missing the counts of match {k}")
+                else:
+                    values.append(value)
+            if len(values) == n:
+                trend["measure_values"] = values
+        found, title_body = _bare_number_problems(title_body, [float(v) for v in values], all_names)
+        add(found)
+    elif K < TREND_MIN_MATCHES:
+        problems.append(f"seen in only {K} matches; a trend needs {TREND_MIN_MATCHES}")
+    add(_text_problems(title_body, merged, all_names, all_areas, improve))
+    for i, caption in captions.items():
+        if i not in per_instance:
+            continue
+        found, rest = _count_problems(caption, K, M, n)
+        add(f"instance {i + 1} caption: {p}" for p in found + _text_problems(
+            rest, per_instance[i], instance_names[i], instance_areas[i], improve))
+    return problems
