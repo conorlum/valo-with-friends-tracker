@@ -300,7 +300,7 @@ Where a player's crosshair was when an enemy came into view, and how fast it rea
 
 - The `yq` channel (CONDENSE_REVISION 34): the native 16-bit minimap yaw beside the whole-degree `yaw`; arena
   segments carry none; read through `format.fine_yaw_deg`.
-- The worker's `app/moments/aim.py` `round_aim` runs inside `fights.round_moments` (moments v2, `GAPS_REVISION` 9);
+- The worker's `app/moments/aim.py` `round_aim` runs inside `fights.round_moments` (moments v2, `GAPS_REVISION` 10, shared with the ult points and orbs);
   an aim error leaves the fights. Rows go to `replay_aim_events` (migration 0039) from
   `replay_gaps_store.store_gaps` under the gap run's keys, and the site reads them only through
   `app/services/replay_aim.py` `current_events` (current rows, freshness decided once per round).
@@ -387,7 +387,7 @@ contested views, a side, a window slider; `cells.json` beside it). It reads the 
 or builds; it 404s on the demo. The code is `app/controlvalue/` (pure: `rules.py`, `record.py`, `values.py`) and
 `app/services/control_value_store.py`.
 
-- Three tables (migration 0039): `replay_round_control_value` (one condensed record per replay round),
+- Three tables (migration 0041): `replay_round_control_value` (one condensed record per replay round),
   `control_value_builds` (one stored build per layout, with its corpus key) and `control_value_build_cells`
   (that build's cell slices per side and window). The records come from the control rows, so a control recompute
   makes them stale and the loop redoes them.

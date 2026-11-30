@@ -147,7 +147,7 @@ def test_trend_hints_marks_wrong_moments(db):
     assert other["judged_wrong"] is False and other["wrong_moments"] == []
 
 
-def test_trend_hints_reads_only_columns_that_exist_before_migration_0039(db):
+def test_trend_hints_reads_only_columns_that_exist_before_migration_0042(db):
     from sqlalchemy import event
     ids, replays = build(db, 1)
     mid = replays[0].match_id
