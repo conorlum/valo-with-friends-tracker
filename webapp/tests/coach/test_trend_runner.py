@@ -5,6 +5,7 @@ import json
 import pytest
 
 from app.coach import areas, playbook, prompt, runner, trends
+from app.services import coach as coach_service
 from tests.coach import toys
 from tests.coach.test_trend_checker import THEMES, ask, counts_cite, inst, where_instances
 from tests.coach.test_trends_brief import DIES, KILLS, PLAYER_ID, PLAYER_NAME, UTIL, match_data
@@ -106,6 +107,34 @@ def test_four_good_are_cut_to_three_and_three_changed_to_two(made):
     changed_point = payload["points"][3]
     assert changed_point["direction"] == "better" and changed_point["measure"] == "deaths"
     assert len(changed_point["measure_values"]) == 3
+
+
+def test_trends_cut_by_the_caps_are_listed_as_over_cap_not_dropped(made):
+    runs = made[1]
+    items = [good(runs, f"Good {x}") for x in ("Alpha", "Bravo", "Charlie", "Delta")]
+    payload, _ = go(made, [reply(*items)])
+    assert [p["title"] for p in payload["points"]] == ["Good Alpha", "Good Bravo", "Good Charlie"]
+    assert payload["over_cap"] == [{"title": "Good Delta", "polarity": "good"}]
+    assert payload["dropped_points"] == 0 and payload["dropped"] == []
+    coach_service.validate_trend_payload(payload)            # the key is accepted, and nothing stores it
+    assert "over_cap" not in json.dumps(payload["points"])
+
+
+def test_over_cap_is_an_empty_list_when_nothing_was_cut(made):
+    payload, _ = go(made, [reply(good(made[1]))])
+    assert payload["over_cap"] == []
+
+
+def test_a_failed_trend_is_dropped_not_over_cap(made):
+    runs = made[1]
+    items = [good(runs, f"Good {x}") for x in ("Alpha", "Bravo", "Charlie")] + [bad(runs)]
+    payload, _ = go(made, [reply(*items), reply({"index": 3, **bad(runs)})])
+    assert payload["over_cap"] == [] and payload["dropped_points"] == 1
+
+
+def test_the_trend_prompt_says_how_to_refer_to_a_match(made):
+    text = prompt.trend_prompt(BOOK, made[2], 3)
+    assert '"match <k>"' in text
 
 
 def test_a_model_supplied_measure_values_is_not_kept(made):

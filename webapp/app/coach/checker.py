@@ -836,8 +836,16 @@ _TREND_POLARITIES = ("good", "improve", "changed")
 _SMALL = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
           "nine": 9, "ten": 10}
 _SMALL_NUMBER = r"(\d+|" + "|".join(_SMALL) + r")"
-_OF_MATCHES = re.compile(r"(?<![\w.#])" + _SMALL_NUMBER + r"\s+of\s+" + _SMALL_NUMBER + r"\s+matches(?!\w)", re.IGNORECASE)
+_OF_MATCHES = re.compile(r"(?<![\w.#])" + _SMALL_NUMBER + r"\s+(?:of|out\s+of)\s+(?:the\s+)?" + _SMALL_NUMBER
+                         + r"\s+matches(?!\w)", re.IGNORECASE)
+_ALL_MATCHES = re.compile(r"(?<![\w.#])(?:across\s+)?all\s+(?:of\s+)?(?:the\s+)?" + _SMALL_NUMBER + r"\s+matches(?!\w)",
+                          re.IGNORECASE)
 _IN_MATCHES = re.compile(r"(?<![\w.#])in\s+" + _SMALL_NUMBER + r"\s+matches(?!\w)", re.IGNORECASE)
+_N_MATCHES = re.compile(r"(?<![\w.#])(?:(?:over|across)\s+)?" + _SMALL_NUMBER + r"\s+matches(?!\w)", re.IGNORECASE)
+# "match 3", "matches 1, 2 and 5", "matches 1-3", "match 1 to match 5": a reference to a match by its number
+_REF_SEP = r"(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s+to\s+|\s*[-–]\s*)"
+_MATCH_REF = re.compile(r"(?<![\w.#])(?:matches\s+#?\d+(?!\.\d)(?:" + _REF_SEP + r"#?\d+(?!\.\d))*"
+                        r"|match\s+#?\d+(?!\.\d)(?:" + _REF_SEP + r"match(?:es)?\s+#?\d+(?!\.\d))*)", re.IGNORECASE)
 _MOMENTS = re.compile(r"(?<![\w.#])" + _SMALL_NUMBER + r"\s+moments?(?!\w)", re.IGNORECASE)
 TREND_MIN_MATCHES = 3
 
@@ -846,10 +854,30 @@ def _small(word: str) -> int:
     return int(word) if word.isdigit() else _SMALL[word.lower()]
 
 
-def _count_problems(text: str, k: int, m: int, n: int) -> tuple[list[str], str]:
-    """The text's own counts, checked against the trend: "<a> of <b> matches" (a = K, b = n), "in <a> matches"
-    (a = K) and "<a> moments" (a = M). Each phrase is replaced by a space so the number check never sees it."""
+def _count_problems(text: str, k: int, m: int, n: int, own: int | None = None) -> tuple[list[str], str]:
+    """The text's own counts, checked against the trend: "<a> of|out of [the] <b> matches" (a = K, b = n),
+    "all <b> matches" (b = n and K = n), "in <a> matches" and a bare "<a> matches" (a = K), "<a> moments"
+    (a = M), and a reference to a match by number ("match 3": from 1 to n, and in a caption `own`, the
+    instance's own match). Each phrase is replaced by a space so the number check never sees it."""
     problems = []
+
+    def all_matches(found):
+        if _small(found.group(1)) != n or k != n:
+            problems.append(f"the count '{found.group(0)}' is wrong: the trend is in {k} of {n} matches")
+        return " "
+
+    def bare_matches(found):
+        if _small(found.group(1)) != k:
+            problems.append(f"the count '{found.group(0)}' is wrong: the trend is in {k} matches")
+        return " "
+
+    def reference(found):
+        for digits in re.findall(r"\d+", found.group(0)):
+            if not 1 <= int(digits) <= n:
+                problems.append(f"match {int(digits)} is not one of the {n} matches")
+            elif own is not None and int(digits) != own:
+                problems.append(f"match {int(digits)} is not this moment's own match, which is match {own}")
+        return " "
 
     def of_matches(found):
         a, b = _small(found.group(1)), _small(found.group(2))
@@ -868,7 +896,10 @@ def _count_problems(text: str, k: int, m: int, n: int) -> tuple[list[str], str]:
         return " "
 
     text = _OF_MATCHES.sub(of_matches, text)
+    text = _ALL_MATCHES.sub(all_matches, text)
     text = _IN_MATCHES.sub(in_matches, text)
+    text = _N_MATCHES.sub(bare_matches, text)
+    text = _MATCH_REF.sub(reference, text)
     return problems, _MOMENTS.sub(moments, text)
 
 
@@ -927,6 +958,10 @@ def check_trend(trend: dict, runs: dict, logs: dict, themes: tuple[str, ...], n:
             if problem not in problems:
                 problems.append(problem)
 
+    def cited_ids(k, found):
+        """The single-match rules name a log id as q5; the model cited it as m<k>-q5, and must reply in that form."""
+        return [re.sub(r"(?<![\w-])q(\d+)\b", rf"{trends.cite(k, 'q')}\1", p) for p in found]
+
     polarity = trend.get("polarity")
     changed = polarity == "changed"
     if polarity not in _TREND_POLARITIES:
@@ -949,7 +984,7 @@ def check_trend(trend: dict, runs: dict, logs: dict, themes: tuple[str, ...], n:
 
     # Which match each instance belongs to, and its evidence with the match prefix taken off.
     by_match: dict[int, list] = {}
-    captions = {}
+    captions, instance_match = {}, {}
     for i, inst in enumerate(instances):
         label = f"instance {i + 1}"
         if not isinstance(inst, dict):
@@ -969,7 +1004,8 @@ def check_trend(trend: dict, runs: dict, logs: dict, themes: tuple[str, ...], n:
             problems += found
             if not ids:
                 problems.append(f"{label}: cites no evidence")
-        by_match.setdefault(k, []).append((i, {key: value for key, value in inst.items() if key != "match"}
+        instance_match[i] = k
+        by_match.setdefault(k, []).append((i,{key: value for key, value in inst.items() if key != "match"}
                                            | {"evidence": raw}))
     matches = sorted(by_match)
     K, M = len(matches), sum(len(items) for items in by_match.values())
@@ -983,7 +1019,7 @@ def check_trend(trend: dict, runs: dict, logs: dict, themes: tuple[str, ...], n:
     for k in matches:
         run, log = runs[k], logs.get(k, {})
         found, cited, moments, round_evidence, own = _check_instances(point, by_match[k], log, run.snap, run.slot)
-        add(found)
+        add(cited_ids(k, found))
         merged.merge(cited)
         per_instance.update(own)
         area_names = run.snap.view(run.snap.round_numbers[0]).area_names() if run.snap.round_numbers else []
@@ -992,11 +1028,11 @@ def check_trend(trend: dict, runs: dict, logs: dict, themes: tuple[str, ...], n:
         all_names.update({(k, slot): name for slot, name in run.snap.names.items()})
         all_areas += [area for area in area_names if area not in all_areas]
         shared = _check_shared_claims(point, moments, round_evidence, run.snap, run.slot)
-        add(p for p in shared if not p.startswith(("title", "body")))
+        add(cited_ids(k, [p for p in shared if not p.startswith(("title", "body"))]))
         # the claim itself is the key: a message's per-match detail (the side) must not tell matches apart
         pooled.append({re.sub(r"which side \w+ had", "which your side had", p)
                        for p in shared if p.startswith(("title", "body"))})
-        add(_check_caption_claims(moments, round_evidence, run.snap))
+        add(cited_ids(k, _check_caption_claims(moments, round_evidence, run.snap)))
     if pooled:
         add(sorted(set.intersection(*pooled)))              # a shared claim fails only if no match supports it
     all_areas.sort(key=len, reverse=True)
@@ -1047,7 +1083,7 @@ def check_trend(trend: dict, runs: dict, logs: dict, themes: tuple[str, ...], n:
     for i, caption in captions.items():
         if i not in per_instance:
             continue
-        found, rest = _count_problems(caption, K, M, n)
+        found, rest = _count_problems(caption, K, M, n, instance_match[i])
         add(f"instance {i + 1} caption: {p}" for p in found + _text_problems(
             rest, per_instance[i], instance_names[i], instance_areas[i], improve))
     return problems

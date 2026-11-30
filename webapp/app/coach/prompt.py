@@ -304,7 +304,8 @@ This is a report across {n} matches of one player, numbered 1 (oldest) to {n} (n
 across them: up to 3 "improve" trends and up to 3 "good" trends, each seen in at least 3 matches, and 0 to 2
 "changed" trends (better or worse from the older to the newer matches), each citing every match's counts.
 Fewer is better than a trend that isn't there. Write "seen in K of {n} matches, M moments" in the body, with K the
-matches the trend has a moment in and M its moments. Every instance is a moment like a single-match point's, in one
+matches the trend has a moment in and M its moments. Refer to a match in the text as "match <k>" (for example
+"match 2"), never by date or opponent. Every instance is a moment like a single-match point's, in one
 match, and is checked the same way. The "hints" in the brief are earlier single-match reports, not evidence: check
 them yourself. A hint marked judged_wrong was judged wrong by a reader, so don't repeat it unchecked.
 

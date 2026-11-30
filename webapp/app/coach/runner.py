@@ -104,9 +104,12 @@ def generate_trends(runs: list, run_dir: Path, book, call_model, model_name: str
                 trends_[i] = None
                 dropped.append({"title": (fix or original).get("title"), "problems": fix_problems or problems})
 
-    kept, count = [], {polarity: 0 for polarity in TREND_CAPS}
+    kept, over_cap, count = [], [], {polarity: 0 for polarity in TREND_CAPS}
     for t in trends_:
-        if t is None or count[t["polarity"]] >= TREND_CAPS[t["polarity"]]:
+        if t is None:
+            continue
+        if count[t["polarity"]] >= TREND_CAPS[t["polarity"]]:
+            over_cap.append({"title": t.get("title"), "polarity": t["polarity"]})
             continue
         count[t["polarity"]] += 1
         item = {k: t[k].strip() if isinstance(t.get(k), str) else t.get(k) for k in _TREND_STORED}
@@ -118,7 +121,7 @@ def generate_trends(runs: list, run_dir: Path, book, call_model, model_name: str
         kept.append(item)
     payload = {"kind": "cross_match", "playbook_version": book.version, "model": str(model_name)[:64],
                "matches": [run.uuid for run in runs], "data_gaps": {run.uuid: gaps for run, gaps in _gaps(runs, brief)},
-               "dropped_points": len(dropped), "dropped": dropped, "points": kept}
+               "dropped_points": len(dropped), "dropped": dropped, "over_cap": over_cap, "points": kept}
     refusal = "no trend could be stored; nothing to publish" if not kept else None
     if kept:
         try:

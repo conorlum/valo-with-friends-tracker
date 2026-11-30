@@ -194,6 +194,8 @@ def run_player(args, book, player_id: int, name: str, newest_first: list[dict]) 
     (run_dir / "payload.json").write_text(json.dumps(payload, indent=1), encoding="utf-8")
     for dropped in payload.get("dropped") or []:
         print(f"dropped: {dropped.get('title')!r}: {'; '.join(dropped.get('problems') or [])}", file=sys.stderr)
+    for cut in payload.get("over_cap") or []:
+        print(f"over the cap: {cut.get('polarity')} {cut.get('title')}", file=sys.stderr)
     if args.dry_run:
         print(json.dumps(payload, indent=1))
         return 0

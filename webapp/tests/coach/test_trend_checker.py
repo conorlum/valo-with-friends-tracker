@@ -306,3 +306,116 @@ def test_a_log_line_edited_by_hand_is_not_evidence(three):
     path.write_text(text.replace('"alive":true', '"alive":false'), encoding="utf-8")
     found = check(three, trend(instances))
     assert any(p.startswith("instance 2:") and "could not be reproduced" in p for p in found), found
+
+
+# ---- R1.1: match references and count phrases, repair ids ------------------------------------------------
+
+def _knew_instances(runs):
+    return [inst(k, [ask(runs[k], "where", "1", "19.5")[0], ask(runs[k], "knew", "1", "15", "A")[0]]) for k in (1, 2, 3)]
+
+
+@pytest.mark.parametrize("sentence", [
+    "It was clearest in match 2.", "Look at matches 1, 2 and 3.", "From match 1 to match 3 it held.",
+    "Matches 1-3 all show it.", "See match #3.",
+])
+def test_a_body_may_refer_to_a_match_by_its_number(three, sentence):
+    for polarity in ("good", "improve"):
+        instances = _knew_instances(three) if polarity == "improve" else where_instances(three)
+        found = check(three, trend(instances, polarity=polarity, body=f"Seen in 3 of 3 matches, 3 moments. {sentence}"))
+        assert found == [], (polarity, sentence, found)
+
+
+def test_a_match_reference_outside_the_runs_matches_fails(three):
+    found = check(three, trend(where_instances(three), body="Seen in 3 of 3 matches, 3 moments. See match 9."))
+    assert any("match 9 is not one of the 3 matches" in p for p in found), found
+    found = check(three, trend(where_instances(three), body="Seen in 3 of 3 matches, 3 moments. See matches 1 and 4."))
+    assert any("match 4 is not one of the 3 matches" in p for p in found), found
+    found = check(three, trend(where_instances(three), body="Seen in 3 of 3 matches, 3 moments. See match 0."))
+    assert any("match 0" in p for p in found), found
+
+
+def test_a_caption_may_refer_only_to_its_own_match(three):
+    instances = where_instances(three)
+    instances[1]["caption"] = "In match 2 you held the angle."
+    assert check(three, trend(instances)) == []
+    instances[1]["caption"] = "In match 3 you held the angle."
+    found = check(three, trend(instances))
+    assert any(p.startswith("instance 2 caption:") and "match 3" in p for p in found), found
+    instances[1]["caption"] = "In match 9 you held the angle."
+    found = check(three, trend(instances))
+    assert any(p.startswith("instance 2 caption:") and "match 9" in p for p in found), found
+    instances[1]["caption"] = "Seen in 3 matches."
+    assert check(three, trend(instances)) == []
+
+
+def test_a_changed_trend_may_name_matches_beside_the_measure_values(mixed):
+    instances = where_instances(mixed, (1, 2))
+    evidence = [counts_cite(r) for r in mixed.values()]
+    base = {"polarity": "changed", "direction": "better", "measure": "deaths", "evidence": evidence}
+    tail = "in 2 of 3 matches, 2 moments."
+    body = f"Deaths went from 1 in match 1 to 1 in match 3 {tail}"
+    assert check(mixed, trend(instances, **base, body=body)) == []
+    stray = check(mixed, trend(instances, **base, body=f"Deaths went from 1 in match 1 to 7 in match 3 {tail}"))
+    assert any("number 7" in p for p in stray) and not any("number 3" in p for p in stray), stray
+
+
+@pytest.mark.parametrize("phrase", [
+    "Seen in 3 of the 3 matches", "Seen in 3 out of 3 matches", "Seen in 3 out of the 3 matches",
+    "Seen across all 3 matches", "Seen over 3 matches", "Seen in 3 matches", "Seen in three of the three matches",
+])
+def test_every_natural_count_phrase_is_read_as_a_count(three, phrase):
+    for polarity in ("good", "improve"):
+        instances = _knew_instances(three) if polarity == "improve" else where_instances(three)
+        found = check(three, trend(instances, polarity=polarity, body=f"{phrase}, 3 moments."))
+        assert found == [], (polarity, phrase, found)
+
+
+@pytest.mark.parametrize("phrase", [
+    "Seen in 2 of the 3 matches", "Seen in 2 out of 3 matches", "Seen in 3 out of 4 matches",
+    "Seen across all 4 matches", "Seen over 4 matches", "Seen in 2 matches", "Seen in 1 of 3 matches",
+])
+def test_a_wrong_count_phrase_fails_as_a_count(three, phrase):
+    for polarity in ("good", "improve"):
+        instances = _knew_instances(three) if polarity == "improve" else where_instances(three)
+        found = check(three, trend(instances, polarity=polarity, body=f"{phrase}, 3 moments."))
+        assert any("is wrong" in p for p in found), (polarity, phrase, found)
+
+
+def test_all_n_matches_needs_the_trend_in_every_match(three):
+    instances = where_instances(three)
+    found = check(three, trend(instances, body="Seen across all 5 matches, 3 moments."), n=5)
+    assert any("is wrong" in p and "all 5 matches" in p for p in found), found
+    assert check(three, trend(instances, body="Seen over 3 matches, 3 moments."), n=5) == []
+    found = check(three, trend(instances, body="Seen over 5 matches, 3 moments."), n=5)
+    assert any("is wrong" in p for p in found), found
+
+
+def test_a_wrong_count_in_a_changed_trend_fails_as_a_count_not_by_coincidence(mixed):
+    instances = where_instances(mixed, (1, 2))
+    evidence = [counts_cite(r) for r in mixed.values()]
+    base = {"polarity": "changed", "direction": "better", "measure": "deaths", "evidence": evidence}
+    for phrase in ("1 out of 3 matches", "2 of the 5 matches", "all 3 matches", "over 3 matches"):
+        found = check(mixed, trend(instances, **base, body=f"Deaths fell in {phrase}, 2 moments."))
+        assert any("is wrong" in p and phrase in p for p in found), (phrase, found)
+    for phrase in ("2 out of 3 matches", "2 of the 3 matches", "over 2 matches"):
+        assert check(mixed, trend(instances, **base, body=f"Deaths fell in {phrase}, 2 moments.")) == [], phrase
+
+
+def test_a_caption_count_phrase_is_checked_too(three):
+    instances = where_instances(three)
+    instances[0]["caption"] = "Seen in 3 out of 3 matches."
+    assert check(three, trend(instances)) == []
+    instances[0]["caption"] = "Seen in 1 out of 3 matches."
+    found = check(three, trend(instances))
+    assert any(p.startswith("instance 1 caption:") and "is wrong" in p for p in found), found
+
+
+def test_repair_messages_name_the_cited_ids_not_the_stripped_ones(tmp_path):
+    import re as _re
+    runs = build(tmp_path, [match_data("u-a", DIES), two_round_data("u-b"), match_data("u-c", DIES)])
+    instances = where_instances(runs)
+    cited = ask(runs[2], "where", "2", "19.5")[0]
+    instances[1]["evidence"] = [cited]
+    found = check(runs, trend(instances))
+    assert any(f"{cited} is about round 2, not round 1" in p for p in found), found
+    assert not any(_re.search(r"(?<![\w-])q\d+", p) for p in found), found
