@@ -508,14 +508,20 @@ def write_report(out, deaths=(), labels=None, spread_rows=(), moves=(), sequence
     lines += ["## Value of moves", "",
               "Samples per map are small, so kinds are pooled across maps; only kinds with 10 or more team-moves "
               "show a lift.", ""]
-    value = move_value(moves, samples, model)
-    _table(lines, ["side", "from", "to", "team-moves", "player-moves", "mean change", "baseline", "lift",
-                   "95% interval", "status"],
-           [[r["side"], r["from"], r["to"], r["n"], r["player_moves"], _num(r["mean_delta"]), _num(r["baseline"]),
-             _num(r["lift"]), "-" if r["ci"] is None else f"[{_num(r['ci'][0])}, {_num(r['ci'][1])}]", r["status"]]
-            for r in value["rows"]])
-    lines += ["### Dropped: no matched baseline", ""]
-    _table(lines, ["side and kind", "dropped"], sorted(value["no_baseline"].items()))
+    if model is None:
+        lines += ["The win model is missing, so no value is computed (export it with clutch_review.py export-win).",
+                  ""]
+        value = {"rows": [], "no_baseline": {}}
+    else:
+        value = move_value(moves, samples, model)
+        _table(lines, ["side", "from", "to", "team-moves", "player-moves", "mean change", "baseline", "lift",
+                       "95% interval", "status"],
+               [[r["side"], r["from"], r["to"], r["n"], r["player_moves"], _num(r["mean_delta"]),
+                 _num(r["baseline"]), _num(r["lift"]),
+                 "-" if r["ci"] is None else f"[{_num(r['ci'][0])}, {_num(r['ci'][1])}]", r["status"]]
+                for r in value["rows"]])
+        lines += ["### Dropped: no matched baseline", ""]
+        _table(lines, ["side and kind", "dropped"], sorted(value["no_baseline"].items()))
 
     lines += ["## Not applicable weapons", ""]
     _table(lines, ["weapon", "deaths"], sorted(tables["na_weapons"].items()))
