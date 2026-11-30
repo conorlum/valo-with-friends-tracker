@@ -433,6 +433,11 @@ about = "Offline clutch research: situation windows, measures, statistics, priva
 tests = ["tests/research/test_clutch_*.py"]
 guards = ["scripts/clutch_*.py"]
 
+[spacing-research]
+about = "Offline spacing research: deaths classed by whether a teammate could have traded, with reach, disabled and reasons."
+tests = ["tests/research/test_spacing_*.py"]
+guards = ["scripts/spacing*.py"]
+
 [test-harness]
 about = "The test machinery: lane selection and required prerequisites, the Postgres guard, the architecture and golden checks, this catalog."
 tests = [
