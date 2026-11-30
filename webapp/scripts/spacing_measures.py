@@ -129,17 +129,19 @@ def facing(rnd, viewer: int, t: float, x: float, y: float) -> bool:
 
 def in_fight(rnd, blob: dict, slot: int, t: float, killer: int, opponents) -> bool:
     """R5: `slot` dealt or took cross-team damage with an enemy other than `killer`, or fired a shot aimed at one,
-    within [t - 3, t]."""
+    within [t - 3, t]. A damage row is a run [t, t1]: it counts when it overlaps the window, whenever it began."""
     others = [o for o in opponents if o != killer]
     lo = t - FIGHT_LOOKBACK_S
     for row in blob.get("util") or ():
         k, rt = row.get("k"), row.get("t")
-        if rt is None or not lo <= rt <= t:
+        if rt is None or rt > t:
             continue
-        if k == "damage" and ((row.get("by") == slot and row.get("target") in others)
+        if k == "damage":
+            end = rt if row.get("t1") is None else max(rt, row["t1"])
+            if end >= lo and ((row.get("by") == slot and row.get("target") in others)
                               or (row.get("target") == slot and row.get("by") in others)):
-            return True
-        if k == "shot" and row.get("by") == slot and others and _aimed_at(rnd, row, others):
+                return True
+        elif rt >= lo and k == "shot" and row.get("by") == slot and others and _aimed_at(rnd, row, others):
             return True
     return False
 
@@ -336,6 +338,13 @@ def _death(rnd, blob, geo, live, page_kills, paths, i, t, killer, victim) -> dic
     near = min(with_path, key=lambda r: (r["path_m"], r["slot"])) if with_path else None
     best = [r["reach_s"] for r in reachable if r["disabled"] is None]
 
+    if sight is not None and rows and not reachable:
+        coverage.append("no_reachable_sight_cell")      # every positioned mate: no path to a cell that sees the killer
+    # R1 order: last alive > util or spike > traded > the W classes. Where a W class would be decided without the
+    # positions to decide it (the killer's, or every alive mate's), the death is n/a, not a guess.
+    if na is None and not traded and (sight is None or not rows):
+        na = "no_position"
+
     trader = next((r for r in rows if r["slot"] == traded_by), None)
     trader_reach = trader["reach_s"] if trader is not None and trader["disabled"] is None else None
 
@@ -350,8 +359,6 @@ def _death(rnd, blob, geo, live, page_kills, paths, i, t, killer, victim) -> dic
             classes[w] = "na"
         elif traded:
             classes[w] = "traded"
-        elif sight is None:
-            classes[w] = "na"
         elif able:
             classes[w] = "tradeable_not_traded"
             could_have[w] = able

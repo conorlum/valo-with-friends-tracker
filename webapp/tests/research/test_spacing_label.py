@@ -134,6 +134,24 @@ def test_agreement_overall_and_by_class():
     assert d["note"] == "mate was there"
 
 
+def test_agreement_counts_labels_that_match_no_item():
+    items = [{"key": "k0", "computed": "traded"}]
+    labels = [{"key": "k0", "agree": True, "class": "traded", "note": ""},
+              {"key": "gone", "agree": False, "class": "na", "note": ""},
+              {"key": "gone2", "agree": True, "class": "na", "note": ""}]
+    out = sl.agreement(items, labels)
+    assert out["unmatched"] == 2 and out["n"] == 1 and out["overall"] == 1.0
+    assert sl.agreement(items, labels[:1])["unmatched"] == 0
+
+
+def test_an_unlabelled_slot_reads_player_question_mark():
+    assert sl._label(LABELS, "u1", 99) == "player ?"
+    assert sl._label(LABELS, "u1", None) == "player ?"
+    assert sl._label({}, "u9", 3) == "player ?"
+    item = sl.sample([death(0, "traded", victim=99)], [], labels=LABELS)[0]
+    assert item["labels"]["victim"] == "player ?"
+
+
 def test_template_has_export_button_and_one_placeholder():
     text = (Path(__file__).resolve().parents[2] / "scripts" / "spacing_label.template.html").read_text(
         encoding="utf-8")

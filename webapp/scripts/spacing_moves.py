@@ -103,19 +103,30 @@ def _length(v) -> float:
 
 
 def kept(visit_list, dwell: float) -> list[tuple]:
-    """Visits shorter than `dwell` seconds are merged into the previous kept visit (the first is always kept). When
-    the visit after a merged one is the kept visit's own region, they join. Each kept visit spans from its first
-    sample to the last sample of what was merged into it."""
+    """Visits shorter than `dwell` seconds are merged into the previous kept visit; short visits before the first
+    kept one are merged forward into it (the kept visit then starts at the first visit's t0 and has the next kept
+    region: the owner's ruling of 2026-11-29). When the visit after a merged one is the kept visit's own region,
+    they join. Each kept visit spans from its first sample to the last sample of what was merged into it. A round
+    whose visits are all shorter than `dwell` keeps one visit: the longest one's region (ties the first), spanning
+    the whole round."""
     out: list[list] = []
+    lead = None                         # where the short visits before the first kept visit began
     for region, t0, t1 in visit_list:
+        short = _length((region, t0, t1)) < dwell - _EPS
         if not out:
-            out.append([region, t0, t1])
+            if short:
+                lead = t0 if lead is None else lead
+            else:
+                out.append([region, t0 if lead is None else lead, t1])
         elif out[-1][0] == region:
             out[-1][2] = t1
-        elif _length((region, t0, t1)) < dwell - _EPS:
+        elif short:
             out[-1][2] = t1
         else:
             out.append([region, t0, t1])
+    if not out and visit_list:
+        longest = max(visit_list, key=_length)          # max keeps the first of equal lengths
+        out.append([longest[0], visit_list[0][1], visit_list[-1][2]])
     return [tuple(v) for v in out]
 
 
@@ -215,18 +226,23 @@ def trigger(rnd, ctl, blob, regions, geo, move, mover) -> dict:
 
 
 def _fight_times(rnd, blob, geo, regions, region, after) -> list[float]:
-    """Times after `after` of a cross-team damage row or kill with either player in `region`."""
+    """Times after `after` of a cross-team damage run or kill with either player in `region`. A damage run is
+    [t, t1]: one still going at `after` counts from `after` (and is placed where the players were then)."""
     out = []
     for row in blob.get("util") or ():
         if row.get("k") != "damage":
             continue
         by, target, t = row.get("by"), row.get("target"), row.get("t")
-        if by is None or target is None or t is None or t < after:
+        if by is None or target is None or t is None:
             continue
+        end = float(t) if row.get("t1") is None else max(float(t), float(row["t1"]))
+        if end < after:
+            continue
+        t = max(float(t), after)
         if rnd.team.get(by) is None or rnd.team.get(target) is None or rnd.team[by] == rnd.team[target]:
             continue
         if region in (_region_at(rnd, geo, regions, by, t), _region_at(rnd, geo, regions, target, t)):
-            out.append(float(t))
+            out.append(t)
     for t, killer, victim in rnd.kills:
         if t < after or rnd.team.get(killer) is None or rnd.team.get(victim) is None \
                 or rnd.team[killer] == rnd.team[victim]:

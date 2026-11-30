@@ -118,19 +118,26 @@ def _splits(rows):
     return out
 
 
-def _reason(mate):
+def _reasons(mate):
+    """R5: each reason is a flag, so a mate can be in a fight and facing away at once and counts under both."""
     if mate is None:
-        return "unknown"
-    if mate.get("in_fight"):
-        return "in a fight"
-    if mate.get("facing") is False:
-        return "facing away"
-    return "no cause found"
+        return ["unknown"]
+    found = [name for name, flag in (("in a fight", mate.get("in_fight")), ("facing away", mate.get("facing") is False))
+             if flag]
+    return found or ["no cause found"]
 
 
 def _tradeable_by(d, w, slot):
+    """Whether `slot` could have traded this death at W: its own row says so (a reachable sight cell within W and
+    not disabled), whoever made the trade; or it made the trade and was in reach."""
     if slot in (_wk(d.get("could_have"), w) or []):
         return True
+    for mate in d.get("mates") or ():
+        if mate.get("slot") == slot:
+            reach = mate.get("reach_s")
+            if reach is not None and reach <= w and mate.get("disabled") is None:
+                return True
+            break
     return d.get("traded_by") == slot and bool(_wk(d.get("trader_in_reach"), w))
 
 
@@ -166,7 +173,8 @@ def death_tables(deaths, labels, spacing=()):
                     row = teammates.setdefault(_who(labels, uuid, slot), {}).setdefault(
                         w, {"count": 0, "reasons": Counter(), "left": Counter()})
                     row["count"] += 1
-                    row["reasons"][_reason(mates.get(slot))] += 1
+                    for reason in _reasons(mates.get(slot)):
+                        row["reasons"][reason] += 1
                     row["left"][vlabel] += 1
             blame = _wk(d.get("pair"), w)
             if blame and cls == "untradeable":
@@ -201,9 +209,12 @@ def death_tables(deaths, labels, spacing=()):
         for c in d.get("coverage") or []:
             cov[c.split(":")[0]] += 1
     na_weapons = Counter(d.get("weapon") or "unknown" for d in deaths if d.get("na") == "util_or_spike")
+    generic = Counter(d.get("weapon") or "unknown" for d in deaths if d.get("generic_weapon"))
     return {"players": players, "others": others, "teammates": teammates, "pairs": pairs,
             "na_weapons": dict(na_weapons),
             "coverage": {"deaths": len(deaths), "last_alive": sum(d.get("na") == "last_alive" for d in deaths),
+                         "no_position": sum(d.get("na") == "no_position" for d in deaths),
+                         **{f"generic weapon {name}": n for name, n in sorted(generic.items())},
                          **dict(cov)}}
 
 
@@ -424,6 +435,18 @@ def _trigger(move, lookback):
     return _wk(move.get("trigger"), lookback) or {}
 
 
+def _by_dwell(moves):
+    """[(dwell, its moves)], dwells ascending, moves without one last."""
+    groups: dict = defaultdict(list)
+    for m in moves:
+        groups[m.get("dwell")].append(m)
+    return sorted(groups.items(), key=lambda kv: (kv[0] is None, kv[0] or 0))
+
+
+def _dw(dwell):
+    return "-" if dwell is None else _wl(dwell)
+
+
 def write_report(out, deaths=(), labels=None, spread_rows=(), moves=(), sequences=(), samples=(), model=None,
                  stayed=(), spacing=(), coverage=None):
     """Write report.md under the temp folder: coverage first, then the sight note, Part A, spread, Part B,
@@ -433,7 +456,10 @@ def write_report(out, deaths=(), labels=None, spread_rows=(), moves=(), sequence
     moves, lines = list(moves or ()), []
     lines += ["# Spacing report", "", "## Coverage", ""]
     cov = {**tables["coverage"], **(coverage or {})}
-    _table(lines, ["item", "count"], sorted(cov.items()) if cov["deaths"] or len(cov) > 2 else [])
+    unreachable = sum(r.get("unreachable_pairs") or 0 for r in spread_rows or ())
+    if unreachable:
+        cov["unreachable spread pairs"] = unreachable          # R7: pairs with no path either way, left out of the means
+    _table(lines, ["item", "count"], sorted(cov.items()) if any(cov.values()) else [])
     lines += ["## Sight note", "", SIGHT_NOTE, ""]
 
     lines += ["## Part A: deaths", ""]
@@ -479,24 +505,28 @@ def write_report(out, deaths=(), labels=None, spread_rows=(), moves=(), sequence
 
     lines += ["## Triggers", ""]
     rows = []
+    by_dwell = _by_dwell(moves)             # one physical move is a row at each dwell: never pool the dwells
     for lb in LOOKBACKS_S:
-        kinds = Counter(_trigger(m, lb).get("kind", "none") for m in moves)
-        for kind, n in sorted(kinds.items()):
-            gaps = [m["depart_t"] - _trigger(m, lb)["t"] for m in moves
-                    if _trigger(m, lb).get("kind") == kind and _trigger(m, lb).get("t") is not None]
-            rows.append([_wl(lb), kind, n, _num(median(gaps)) if gaps else "-"])
-    _table(lines, ["lookback (s)", "trigger", "moves", "median trigger to depart (s)"], rows)
+        for dwell, group in by_dwell:
+            kinds = Counter(_trigger(m, lb).get("kind", "none") for m in group)
+            for kind, n in sorted(kinds.items()):
+                gaps = [m["depart_t"] - _trigger(m, lb)["t"] for m in group
+                        if _trigger(m, lb).get("kind") == kind and _trigger(m, lb).get("t") is not None]
+                rows.append([_wl(lb), _dw(dwell), kind, n, _num(median(gaps)) if gaps else "-"])
+    _table(lines, ["lookback (s)", "dwell (s)", "trigger", "moves", "median trigger to depart (s)"], rows)
 
     lines += ["## Timing and plant classes", ""]
     rows = []
-    for cls, n in sorted(Counter(_first(m, "plant_class") for m in moves).items(), key=lambda kv: str(kv[0])):
-        mine = [m for m in moves if _first(m, "plant_class") == cls]
-        gaps = [_first(m, "depart_to_arrive") for m in mine if _first(m, "depart_to_arrive") is not None]
-        fights = [_first(m, "first_fight_after_arrive_s") for m in mine
-                  if _first(m, "first_fight_after_arrive_s") is not None]
-        rows.append([cls, n, _num(median(gaps)) if gaps else "-", len(fights), _num(median(fights)) if fights else "-"])
-    _table(lines, ["plant class", "moves", "median depart to arrive (s)", "moves with a fight", "median first fight (s)"],
-           rows)
+    for dwell, group in by_dwell:
+        for cls, n in sorted(Counter(_first(m, "plant_class") for m in group).items(), key=lambda kv: str(kv[0])):
+            mine = [m for m in group if _first(m, "plant_class") == cls]
+            gaps = [_first(m, "depart_to_arrive") for m in mine if _first(m, "depart_to_arrive") is not None]
+            fights = [_first(m, "first_fight_after_arrive_s") for m in mine
+                      if _first(m, "first_fight_after_arrive_s") is not None]
+            rows.append([_dw(dwell), cls, n, _num(median(gaps)) if gaps else "-", len(fights),
+                         _num(median(fights)) if fights else "-"])
+    _table(lines, ["dwell (s)", "plant class", "moves", "median depart to arrive (s)", "moves with a fight",
+                   "median first fight (s)"], rows)
 
     lines += ["## Stayed while another fell", ""]
     counts: Counter = Counter()

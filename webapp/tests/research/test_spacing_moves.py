@@ -219,6 +219,38 @@ def test_sequence_names_the_kept_regions():
     assert mv.sequence([]) == ""
 
 
-def test_the_first_visit_is_kept_even_if_short():
+def test_a_short_first_visit_is_merged_forward_into_the_next_kept_visit():
     raw = [("A", 0.0, 0.0), ("B", 0.5, 10.0)]
-    assert mv.kept(raw, 5.0) == [("A", 0.0, 0.0), ("B", 0.5, 10.0)]
+    assert mv.kept(raw, 5.0) == [("B", 0.0, 10.0)]
+    assert mv.kept(raw, 0.5) == [("A", 0.0, 0.0), ("B", 0.5, 10.0)]
+
+
+def test_a_chain_of_short_first_visits_merges_into_the_first_kept_one():
+    raw = [("A", 0.0, 0.5), ("Mid", 1.0, 1.5), ("B", 2.0, 10.0), ("A", 10.5, 20.0)]
+    assert mv.kept(raw, 5.0) == [("B", 0.0, 10.0), ("A", 10.5, 20.0)]
+
+
+def test_a_first_visit_as_long_as_the_dwell_is_kept():
+    raw = [("A", 0.0, 4.5), ("B", 5.0, 10.0)]
+    assert mv.kept(raw, 5.0) == [("A", 0.0, 4.5), ("B", 5.0, 10.0)]
+
+
+def test_a_round_of_only_short_visits_keeps_one_the_longest_ties_the_first():
+    raw = [("A", 0.0, 0.5), ("B", 1.0, 2.5), ("C", 3.0, 4.5)]          # lengths 1.0, 2.0, 2.0
+    assert mv.kept(raw, 10.0) == [("B", 0.0, 4.5)]
+    assert mv.kept([("A", 0.0, 1.5), ("B", 2.0, 3.5)], 10.0) == [("A", 0.0, 3.5)]
+    assert mv.kept([("A", 0.0, 0.0)], 10.0) == [("A", 0.0, 0.0)]
+    assert mv.kept([], 5.0) == []
+
+
+def test_a_short_spawn_edge_region_is_no_move_and_not_in_the_sequence():
+    parts = [(0, POS_MID), (2, POS_A), (12, POS_B)]
+    for dwell in (5.0, 10.0):
+        raw, k, m = run(parts, dwell, t_end=30.0)
+        assert [v[0] for v in k] == ["A", "B"] and k[0][1] == 0.0
+        assert [(x["from"], x["to"], x["via"]) for x in m] == [("A", "B", [])]
+        assert (m[0]["depart_t"], m[0]["arrive_t"]) == (11.5, 12.0)
+        assert mv.sequence(k) == "A > B"
+    # at dwell 2 the 2 s region is long enough to stay
+    _, k, m = run(parts, 2.0, t_end=30.0)
+    assert [(x["from"], x["to"]) for x in m] == [("Mid", "A"), ("A", "B")]

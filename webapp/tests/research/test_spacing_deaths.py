@@ -311,6 +311,56 @@ def test_a_teammate_without_a_position_is_excluded_with_a_coverage_reason():
     assert row["classes"] == {w: "tradeable_not_traded" for w in W}
 
 
+def without_positions(slots, kills, *, weapons=None):
+    """The open scene with these slots' tracks starting too late to have a position at the death."""
+    rnd, blob = round_of(open_scene(), kills=kills, geo=open_hall())
+    for s in slots:
+        blob["tracks"][str(s)][0]["t0"] = 25.0
+    rnd = engine.RoundInputs(blob, rnd.geo, engine.ControlLink())
+    page = {str(i): {"weapon": w} for i, w in (weapons or {}).items()}
+    return sm.deaths(rnd, blob, page, sm.Paths(rnd.geo))
+
+
+def test_a_missing_killer_position_is_its_own_na_reason_not_a_guess():
+    row = only(without_positions([KILLER], [kill(10, KILLER, VICTIM)]))
+    assert row["na"] == "no_position"
+    assert row["classes"] == {w: "na" for w in W}
+    assert "killer_position_missing" in row["coverage"]
+    assert row["could_have"] == {w: [] for w in W} and row["pair"] == {w: None for w in W}
+
+
+def test_every_mate_without_a_position_is_no_position_not_untradeable():
+    row = only(without_positions([MATE], [kill(10, KILLER, VICTIM)]))
+    assert row["na"] == "no_position" and row["mates"] == []
+    assert row["classes"] == {w: "na" for w in W}
+    assert "mate_position_missing:1" in row["coverage"]
+
+
+def test_no_position_never_overrides_the_earlier_rules():
+    # traded > the W classes: a traded death stays traded though the killer's position is missing
+    traded = only(without_positions([KILLER], [kill(10, KILLER, VICTIM, 0), kill(13, MATE, KILLER, 1)])[:1])
+    assert traded["na"] is None and traded["classes"] == {w: "traded" for w in W}
+    # util or spike > no_position; last alive > util or spike
+    util = only(without_positions([KILLER], [kill(10, KILLER, VICTIM)], weapons={0: "Hot Hands"}))
+    assert util["na"] == "util_or_spike"
+    util = only(without_positions([MATE], [kill(10, KILLER, VICTIM)], weapons={0: "Hot Hands"}))
+    assert util["na"] == "util_or_spike"
+    players = {VICTIM: still("A", 160, 200), KILLER: still("B", 352, 200)}
+    rnd, blob = round_of(players, kills=[kill(10, KILLER, VICTIM)], geo=open_hall())
+    blob["tracks"][str(KILLER)][0]["t0"] = 25.0
+    rnd = engine.RoundInputs(blob, rnd.geo, engine.ControlLink())
+    assert only(sm.deaths(rnd, blob, {}, sm.Paths(rnd.geo)))["na"] == "last_alive"
+
+
+def test_a_death_with_some_mates_positioned_is_classed_from_the_positioned_ones():
+    players = open_scene(extra={2: still("A", 200, 230, 0)})
+    rnd, blob = round_of(players, kills=[kill(10, KILLER, VICTIM)], geo=open_hall())
+    blob["tracks"]["1"][0]["t0"] = 25.0
+    rnd = engine.RoundInputs(blob, rnd.geo, engine.ControlLink())
+    row = only(sm.deaths(rnd, blob, {}, sm.Paths(rnd.geo)))
+    assert row["na"] is None and row["classes"][10.0] != "na"
+
+
 def test_unreachable_teammate_has_no_path_and_the_row_is_json_safe():
     players = {VICTIM: still("A", 120, 120), MATE: still("A", 340, 140), KILLER: still("B", 150, 150)}
     row = only(run(players, [kill(10, KILLER, VICTIM)], geo=two_rooms())[0])
@@ -318,7 +368,13 @@ def test_unreachable_teammate_has_no_path_and_the_row_is_json_safe():
     assert mate["path_m"] is None and mate["reach_s"] is None
     assert row["nearest_slot"] is None and row["nearest_path_m"] is None and row["reach_best_s"] is None
     assert row["classes"] == {w: "untradeable" for w in W}
+    assert "no_reachable_sight_cell" in row["coverage"]
     json.dumps(row, allow_nan=False)
+
+
+def test_no_reachable_sight_cell_is_not_reported_when_a_mate_reaches_one():
+    row = only(run(open_scene(), [kill(10, KILLER, VICTIM)])[0])
+    assert "no_reachable_sight_cell" not in row["coverage"]
 
 
 def test_rows_of_normal_rounds_are_json_safe():
@@ -353,6 +409,26 @@ def test_facing_and_in_fight_functions():
     rnd, blob = round_of(players, util=[{"k": "shot", "t": 9, "by": MATE, "gun": "Vandal", "u": 1600, "v": 2500,
                                          "u1": 3800, "v1": 1200}])
     assert sm.in_fight(rnd, blob, MATE, 10, KILLER, [KILLER, ENEMY]) is True       # aimed at the other enemy
+
+
+def test_a_damage_run_overlapping_the_window_is_a_fight_whatever_its_start():
+    players = open_scene()
+    # the run starts before the window [7, 10] but is still going at 9
+    rnd, blob = round_of(players, util=[damage(5, MATE, ENEMY, t1=9)])
+    assert sm.in_fight(rnd, blob, MATE, 10, KILLER, [KILLER, ENEMY]) is True
+    rnd, blob = round_of(players, util=[damage(5, ENEMY, MATE, t1=9)])
+    assert sm.in_fight(rnd, blob, MATE, 10, KILLER, [KILLER, ENEMY]) is True
+    # ended before the window, or starts after the death: no
+    rnd, blob = round_of(players, util=[damage(2, MATE, ENEMY, t1=4)])
+    assert sm.in_fight(rnd, blob, MATE, 10, KILLER, [KILLER, ENEMY]) is False
+    rnd, blob = round_of(players, util=[damage(11, MATE, ENEMY, t1=13)])
+    assert sm.in_fight(rnd, blob, MATE, 10, KILLER, [KILLER, ENEMY]) is False
+
+
+def test_a_long_damage_run_marks_the_mate_in_a_fight_in_the_row():
+    players = open_scene(extra={2: still("A", 200, 230, 0)})
+    row = only(run(players, [kill(10, KILLER, VICTIM)], util=[damage(4, 2, ENEMY, t1=9)])[0])
+    assert {m["slot"]: m["in_fight"] for m in row["mates"]} == {1: False, 2: True}
 
 
 def test_pair_is_the_victim_and_the_nearest_teammate_by_path():

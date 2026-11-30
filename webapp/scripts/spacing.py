@@ -42,28 +42,19 @@ import spacing_measures as sm  # noqa: E402
 import spacing_moves as mv  # noqa: E402
 import spacing_stats as ss  # noqa: E402
 from app.control import engine, geometry  # noqa: E402
-from app.replays import format as replay_format  # noqa: E402
+from app.replays import format as replay_format, player_state  # noqa: E402
 from clutch_review import probe  # noqa: E402
 
 DWELLS_S = mv.DWELLS_S
 LOOKBACKS_S = mv.LOOKBACKS_S
 REPLAY_STATUSES = ("measured", "skipped_unlinked", "failed")
 ROUND_STATUSES = ("measured", "skipped_unlinked", "skipped_no_winner", "failed")
+PLANT_MATCH_S = 0.05                # a plant attempt that stops this close to the planted time is that plant
 TEMP = Path(tempfile.gettempdir())
 _WORLDS: dict = {}
 
 
 # --- small helpers ---------------------------------------------------------------------------------------------
-
-def _record(uuid, status, n=None, error=None):
-    row = {"uuid": uuid, "status": status}
-    if n is not None:
-        row["round"] = n
-    if error is not None:
-        row["error"] = error
-        print(f"{uuid} round {n}: {error}", file=sys.stderr)
-    return row
-
 
 def _key(k):
     if isinstance(k, (tuple, list)):
@@ -114,9 +105,24 @@ def _link(uuid, n, t):
     return f"/replays/{uuid}?round={n}&t={round(float(t), 2):g}"
 
 
-def _planter(blob):
-    events = [e for e in ((blob.get("player_state") or {}).get("spike") or []) if e.get("s") == "planted"]
-    return min(events, key=lambda e: e["t"]).get("slot") if events else None
+def _planter(rnd, blob):
+    """The slot that planted, or None. A real blob's planted spike row is {t, s, u, v} with no slot, so: the engine's
+    Bomb util row's `by` (`rnd.planter`), else the player_state plant attempt [t, stop, slot] that stopped at the
+    planted time (the nearest within PLANT_MATCH_S). None when the spike was never planted."""
+    planted = mv._planted_at(blob)
+    if planted is None:
+        return None
+    if rnd.planter is not None:
+        return int(rnd.planter[1])
+    best = None
+    for entry in (blob.get("player_state") or {}).get("plants") or []:
+        attempt = player_state.plant_entry(entry)
+        if attempt is None or attempt[1] is None:
+            continue
+        gap = abs(float(attempt[1]) - planted)
+        if gap <= PLANT_MATCH_S and (best is None or gap < best[0]):
+            best = (gap, int(attempt[2]))
+    return None if best is None else best[1]
 
 
 # --- the parent: fetching --------------------------------------------------------------------------------------
@@ -142,7 +148,7 @@ def _fetch_matches(args, out):
         while i < len(uuids) and (args.limit is None or linked < args.limit):
             size = 8 if args.limit is None else max(1, args.limit - linked)
             chunk = []
-            while i < len(uuids) and len(chunk) < size:
+            while i < len(uuids) and len(chunk) < size and (args.limit is None or linked + len(chunk) < args.limit):
                 uuid = uuids[i]
                 i += 1
                 stored = None if args.fresh else _read_stored(_match_path(out, uuid))
@@ -231,7 +237,7 @@ def _measure_round(task, ctx, n, blob, ctl):
     team_of = {g: ctx["match"]["side_to_team"].get(g) for g in set(rnd.team.values())}
     agents = {int(s): p["agent"] for s, p in ctx["players"].items()}
     t_start, t_decided = rnd.t_start, rnd.t_decided
-    plant_t, planter = mv._planted_at(blob), _planter(blob)
+    plant_t, planter = mv._planted_at(blob), _planter(rnd, blob)
 
     deaths = sm.deaths(rnd, blob, page.get("kills"), paths)
     for d in deaths:
@@ -357,6 +363,7 @@ def _report(args, out):
 
     deaths, spread_rows, spacing, moves, sequences, samples, stayed = [], [], [], [], [], [], []
     replay_status, round_status, without = [], [], 0
+    snapped: dict[str, set] = {}
     for m in matches:
         failed = m["status"] == "failed" or any(r["status"] == "failed" for r in m["rounds"].values())
         replay_status.append({"uuid": m["uuid"], "status": "failed" if failed else m["status"],
@@ -368,6 +375,7 @@ def _report(args, out):
             if r["status"] != "measured":
                 continue
             without += not (r.get("coverage") or {}).get("control")
+            snapped.setdefault(str(r.get("map")), set()).update(r.get("snapped_callouts") or [])
             deaths += r["deaths"]
             spread_rows += r["spread"]
             spacing.append({"uuid": m["uuid"], "round": int(key), "pairs": r["pairs"]})
@@ -386,6 +394,9 @@ def _report(args, out):
     print(f"rounds without control: {without}")
     flat = {f"{kind} {k}": v for kind in ("replays", "rounds") for k, v in coverage[kind].items() if k != "discovered"}
     flat["rounds without control"] = without
+    for map_name, names in sorted(snapped.items()):           # R8: callouts on an unwalkable cell, moved to the nearest
+        if names:
+            flat[f"snapped callouts {map_name}"] = len(names)
     _write_json(Path(out) / "coverage.json", coverage)
     ss.write_report(out, deaths=deaths, labels=labels, spread_rows=spread_rows, moves=moves, sequences=sequences,
                     samples=samples, model=model, stayed=stayed, spacing=spacing, coverage=flat)
@@ -411,6 +422,7 @@ def _agreement(args, out):
     labels = json.loads(Path(args.labels).read_text(encoding="utf-8"))
     result = label_page.agreement(items, labels)
     print(f"overall agreement: {result['overall']} over {result['n']} labels")
+    print(f"labels not in label_items.json: {result['unmatched']}")
     for cls, cell in result["by_class"].items():
         print(f"  {cls}: {cell['agree']:.2f} (n={cell['n']})")
     for d in result["disagreements"]:

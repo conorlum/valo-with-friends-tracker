@@ -88,15 +88,70 @@ def test_teammate_could_have_counts_with_reasons_and_json_string_keys():
 
 def test_pair_spacing_median_and_tradeable_share():
     spacing = [{"uuid": "u1", "pairs": {(0, 1): [10, 20, 30], "1-2": [5]}}]
+    out_of_reach = [{"slot": s, "path_m": 90.0, "reach_s": None, "disabled": None, "facing": True, "in_fight": False}
+                    for s in (1, 2)]
     rows = [death("traded", trader_in_reach={w: True for w in WS}),
             death("tradeable_not_traded", could_have={w: [1] for w in WS}),
             death("untradeable")]
+    rows[2]["mates"] = out_of_reach
     t = ss.death_tables(rows, LABELS, spacing)
     ab = t["pairs"][("Ann", "Bob")]
     assert ab["median_spacing_m"] == 20 and ab["n_samples"] == 3
     assert ab["tradeable_share"][3.0] == pytest.approx(2 / 3)     # traded by Bob and could have: both tradeable
     assert ab["trade_rate"][3.0] == pytest.approx(1 / 2)
     assert t["pairs"][("Bob", "Cy")]["median_spacing_m"] == 5
+
+
+def mate_row(slot, reach, disabled=None, **extra):
+    return {"slot": slot, "path_m": 10.0, "reach_s": reach, "disabled": disabled, "facing": True,
+            "in_fight": False, **extra}
+
+
+def test_a_mate_in_reach_counts_even_when_another_mate_made_the_trade():
+    # Ann dies twice, Bob (1) and Cy (2) both in reach at 0 s: Cy trades the first, nobody trades the second
+    mates = [mate_row(1, 0.0), mate_row(2, 0.0)]
+    first = death("traded", mates=(1, 2), traded_by=2, trader_in_reach={w: True for w in WS})
+    first["mates"] = mates
+    second = death("tradeable_not_traded", mates=(1, 2), could_have={w: [1, 2] for w in WS})
+    second["mates"] = mates
+    t = ss.death_tables([first, second], LABELS)
+    ab, ac = t["pairs"][("Ann", "Bob")], t["pairs"][("Ann", "Cy")]
+    assert ab["n"][3.0] == 2 and ab["tradeable"][3.0] == 2 and ab["traded"][3.0] == 0
+    assert ab["tradeable_share"][3.0] == 1.0 and ab["trade_rate"][3.0] == 0.0
+    assert ac["tradeable"][3.0] == 2 and ac["traded"][3.0] == 1
+    assert ac["tradeable_share"][3.0] == 1.0 and ac["trade_rate"][3.0] == 0.5
+
+
+@pytest.mark.parametrize("mate, counts", [
+    (mate_row(1, 2.0), {1.5: 0, 3.0: 1, 5.0: 1, 10.0: 1}),          # reach <= W
+    (mate_row(1, None), {1.5: 0, 3.0: 0, 5.0: 0, 10.0: 0}),         # no reachable sight cell
+    (mate_row(1, 0.0, disabled="blinded"), {1.5: 0, 3.0: 0, 5.0: 0, 10.0: 0}),
+])
+def test_the_mate_row_decides_for_every_class(mate, counts):
+    for cls in ("traded", "tradeable_not_traded", "untradeable"):
+        row = death(cls, mates=(1,), traded_by=2 if cls == "traded" else None)
+        row["mates"] = [mate]
+        row["could_have"] = {w: [] for w in WS}
+        t = ss.death_tables([row], LABELS)
+        assert t["pairs"][("Ann", "Bob")]["tradeable"] == counts, cls
+
+
+def test_the_na_class_adds_no_pair_death():
+    row = death("na", na="util_or_spike")
+    row["mates"] = [mate_row(1, 0.0)]
+    assert ss.death_tables([row], LABELS)["pairs"] == {}
+
+
+def test_a_mate_can_have_both_reasons_and_each_counts():
+    mates = [mate_row(1, 1, facing=False, in_fight=True), mate_row(2, 1, facing=True, in_fight=False),
+             mate_row(3, 1, facing=False, in_fight=False)]
+    row = death("tradeable_not_traded", mates=(1, 2, 3), could_have={w: [1, 2, 3] for w in WS})
+    row["mates"] = mates
+    labels = {"u1": {0: "Ann", 1: "Bob", 2: "Cy", 3: "Di"}}
+    t = ss.death_tables([row], labels)["teammates"]
+    assert t["Bob"][3.0]["reasons"] == {"in a fight": 1, "facing away": 1}
+    assert t["Cy"][3.0]["reasons"] == {"no cause found": 1}
+    assert t["Di"][3.0]["reasons"] == {"facing away": 1}
 
 
 def test_na_weapons_and_coverage_counts():
@@ -255,6 +310,47 @@ def test_report_section_order_and_content(tmp_path, toy):
     assert at == sorted(at) and text.index("# Spacing report") < at[0]
     assert "walls and smokes" in text and "Aftershock" in text and "Ann" in text
     assert "killer_position_missing" not in text or "killer_position_missing" in text.split("## Sight note")[0]
+
+
+def rows_in(text, head, nxt):
+    block = text.split(head)[1].split(nxt)[0]
+    return [[c.strip() for c in line.strip("|").split("|")] for line in block.splitlines()
+            if line.startswith("|") and not line.startswith("| ---")][1:]
+
+
+def test_trigger_and_timing_tables_count_each_dwell_apart(tmp_path, toy):
+    trig = {5.0: {"kind": "seen", "t": 17.0, "enemy_region": "B", "control": True},
+            10.0: {"kind": "none", "t": None, "enemy_region": None, "control": True}}
+    moves = [mv("m1", dwell=d, later=(3, 2), uuid="u1", trigger=trig, plant_class="no_plant", depart_to_arrive=3.0,
+                first_fight_after_arrive_s=2.0) for d in (2.0, 5.0, 10.0)]     # one move seen at three dwells
+    text = ss.write_report(tmp_path, moves=moves).read_text(encoding="utf-8")
+    triggers = rows_in(text, "## Triggers", "## Timing")
+    assert [r[:4] for r in triggers] == [[lb, d, kind, "1"] for lb, kind in (("5.0", "seen"), ("10.0", "none"))
+                                         for d in ("2.0", "5.0", "10.0")]
+    timing = rows_in(text, "## Timing and plant classes", "## Stayed")
+    assert [r[:3] for r in timing] == [[d, "no_plant", "1"] for d in ("2.0", "5.0", "10.0")]
+
+
+def test_coverage_lists_generic_weapons_no_position_and_unreachable_pairs(tmp_path, toy):
+    deaths = [death("traded", weapon="Weapon", generic_weapon=True), death("traded", weapon="Primary", generic_weapon=True),
+              death("traded", weapon="Weapon", generic_weapon=True), death("traded"),
+              death("na", na="no_position", coverage=["killer_position_missing"]),
+              death("untradeable", coverage=["no_reachable_sight_cell"])]
+    spread = [{**r, "unreachable_pairs": 2} for r in spread_rows(10, 30, matches=1)][:3]
+    spread[0]["unreachable_pairs"] = 0
+    text = ss.write_report(tmp_path, deaths=deaths, labels=LABELS, spread_rows=spread).read_text(encoding="utf-8")
+    cov = {r[0]: r[1] for r in rows_in(text, "## Coverage", "## Sight note")}
+    assert cov["generic weapon Weapon"] == "2" and cov["generic weapon Primary"] == "1"
+    assert cov["no_position"] == "1" and cov["killer_position_missing"] == "1"
+    assert cov["no_reachable_sight_cell"] == "1"
+    assert cov["unreachable spread pairs"] == "4"
+
+
+def test_no_position_deaths_stay_in_the_class_shares():
+    rows = [death("traded"), death("na", na="no_position")]
+    cell = ss.death_tables(rows, LABELS)["players"]["Ann"]["overall"][3.0]
+    assert cell["n"] == 2 and cell["n_na"] == 1 and cell["shares"]["na"] == 0.5
+    assert ss.death_tables(rows, LABELS)["coverage"]["no_position"] == 1
 
 
 def test_report_has_no_judgement_words(tmp_path, toy):

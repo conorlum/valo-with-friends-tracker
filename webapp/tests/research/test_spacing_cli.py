@@ -66,13 +66,15 @@ def kill(t, killer, victim, i):
     return {"i": i, "t": t, "killer": killer, "victim": victim, "u": 0, "v": 0}
 
 
-def blob():
+def blob(defender_at=(380, 140)):
+    """A real-shaped round: the planted spike row is {t, s, u, v} (no slot); the planter is the Bomb util row's `by`."""
     walk = [(0, 140, 132, 0), (8, 140, 132, 0), (14, 380, 132, 0)]
+    bomb = toys.toy_ability("", "Spike", 380, 132, 0, t=20.0, t1=30.0, kind="Bomb")
     value = toys.blob({0: ("A", walk), 1: ("A", [(0, 140, 132, 0)]),
-                       7: ("B", [(0, 380, 132, 180)]), 8: ("B", [(0, 380, 140, 180)])},
-                      t_end=40, t_decided=30, deaths={7: 12, 1: 25})
+                       7: ("B", [(0, 380, 132, 180)]), 8: ("B", [(0, defender_at[0], defender_at[1], 180)])},
+                      t_end=40, t_decided=30, deaths={7: 12, 1: 25}, util=[bomb])
     value["kills"] = [kill(12, 0, 7, 0), kill(25, 8, 1, 1), kill(35, 8, 0, 2)]
-    value["player_state"] = {"spike": [{"t": 20, "s": "planted", "slot": 0}]}
+    value["player_state"] = {"spike": [{"t": 20, "s": "planted", "u": 0, "v": 0}]}
     return value
 
 
@@ -307,6 +309,23 @@ def test_limit_counts_linked_replays(tmp_path):
     assert sorted(p.stem for p in (tmp_path / "out" / "matches").glob("*.json")) == UUIDS[:2]
 
 
+def test_limit_after_a_partial_run_does_not_overshoot(tmp_path):
+    for uuid in UUIDS[:3]:
+        seed(tmp_path / "cache", context(uuid))
+    assert sp.main(arguments(tmp_path, (UUIDS[1],))) == 0
+    assert sp.main(arguments(tmp_path, UUIDS[:3], extra=["--limit", "2"])) == 0
+    # UUIDS[1] is already measured, so a limit of 2 leaves room for one more, not two
+    assert sorted(p.stem for p in (tmp_path / "out" / "matches").glob("*.json")) == UUIDS[:2]
+
+
+def test_limit_after_a_partial_run_counts_more_stored_replays(tmp_path):
+    for uuid in UUIDS[:4]:
+        seed(tmp_path / "cache", context(uuid))
+    assert sp.main(arguments(tmp_path, UUIDS[:2])) == 0
+    assert sp.main(arguments(tmp_path, UUIDS[:4], extra=["--limit", "3"])) == 0
+    assert sorted(p.stem for p in (tmp_path / "out" / "matches").glob("*.json")) == UUIDS[:3]
+
+
 def test_page_failure_is_a_failed_replay(tmp_path):
     put(tmp_path / "cache", f"/replays/{UUIDS[0]}", b"unavailable", 403)
     assert sp.main(arguments(tmp_path)) == 1
@@ -353,6 +372,89 @@ def test_agreement_reads_label_items(tmp_path, capsys):
     capsys.readouterr()
     assert sp.main(["agreement", str(path), "--out", str(out)]) == 0
     assert "overall agreement: 0.666" in capsys.readouterr().out
+
+
+def test_agreement_counts_labels_whose_keys_are_not_in_the_items(tmp_path, capsys):
+    seed(tmp_path / "cache")
+    assert sp.main(arguments(tmp_path)) == 0
+    out = tmp_path / "out"
+    items = json.loads((out / "label_items.json").read_text(encoding="utf-8"))
+    labels = [{"key": items[0]["key"], "agree": True, "class": items[0]["computed"], "note": ""},
+              {"key": "death:gone:1:0", "agree": True, "class": "traded", "note": ""},
+              {"key": "move:gone:1:0:1.0", "agree": False, "class": "A>B", "note": ""}]
+    path = tmp_path / "labels.json"
+    path.write_text(json.dumps(labels), encoding="utf-8")
+    capsys.readouterr()
+    assert sp.main(["agreement", str(path), "--out", str(out)]) == 0
+    printed = capsys.readouterr().out
+    assert "overall agreement: 1.0 over 1 labels" in printed
+    assert "labels not in label_items.json: 2" in printed
+
+
+def test_one_entry_point_for_agreement_and_no_unused_record_helper():
+    import spacing_label
+    assert not hasattr(sp, "_record") and not hasattr(spacing_label, "main")
+
+
+def test_the_suite_guards_name_every_script_the_spacing_scripts_import():
+    import tomllib
+    suites = tomllib.loads((Path(__file__).resolve().parents[1] / "suites.toml").read_text(encoding="utf-8"))
+    guards = suites["spacing-research"]["guards"]
+    for script in ("scripts/clutch_measures.py", "scripts/clutch_stats.py", "scripts/clutch_review.py"):
+        assert script in guards
+
+
+def test_stayed_while_another_fell_is_computed_from_a_real_shaped_blob(tmp_path):
+    seed(tmp_path / "cache", blobs={1: blob(defender_at=(140, 132))})
+    assert sp.main(arguments(tmp_path)) == 0
+    rounds = match_file(tmp_path)["rounds"]
+    assert rounds["1"]["stayed"] == [8]          # slot 8 held site A while the planter (slot 0) took B
+    assert rounds["2"]["stayed"] == []           # in round 2 slot 8 is in the planter's own site
+    text = (tmp_path / "out" / "report.md").read_text(encoding="utf-8")
+    assert "no rows" not in section(text, "## Stayed while another fell", "## Value of moves")
+
+
+def planter_round(*, bomb_by=None, plants=(), planted=True, spike_extra=None):
+    util = [] if bomb_by is None else [toys.toy_ability("", "Spike", 300, 250, bomb_by, t=20.0, t1=30.0, kind="Bomb")]
+    data = toys.blob({0: ("A", [(0, 140, 132, 0)]), 2: ("A", [(0, 140, 132, 0)]), 3: ("A", [(0, 140, 132, 0)]),
+                      7: ("B", [(0, 380, 132, 180)])}, t_end=40, util=util)
+    spike = [{"t": 20.0, "s": "planted", "u": 0, "v": 0, **(spike_extra or {})}] if planted else []
+    data["player_state"] = {"spike": spike, "plants": [list(p) for p in plants]}
+    rnd = sp.engine.RoundInputs(data, toys.toy_geometry("RoomsCorridor", [ROOM_A, ROOM_B, CORRIDOR]),
+                                sp.engine.ControlLink())
+    return rnd, data
+
+
+@pytest.mark.parametrize("kwargs, want", [
+    (dict(bomb_by=3), 3),                                                # the engine's Bomb row names the planter
+    (dict(bomb_by=3, plants=[(18.0, 20.0, 2)]), 3),                      # and wins over the plant attempts
+    (dict(plants=[(18.0, 20.0, 2)]), 2),                                 # else the attempt that stopped at the plant
+    (dict(plants=[(5.0, 7.0, 3), (18.0, 20.0, 2)]), 2),                  # a fake that stopped elsewhere is no planter
+    (dict(plants=[(5.0, 7.0, 3)]), None),
+    (dict(plants=[(18.0, None, 2)]), None),
+    (dict(), None),
+    (dict(bomb_by=3, planted=False), None),                              # no planted spike, no planter
+])
+def test_planter_comes_from_the_bomb_row_or_the_plant_attempts(kwargs, want):
+    rnd, data = planter_round(**kwargs)
+    assert sp._planter(rnd, data) == want
+
+
+def test_a_slot_on_the_planted_row_is_not_needed_and_not_trusted():
+    rnd, data = planter_round(bomb_by=3, spike_extra={"slot": 0})
+    assert sp._planter(rnd, data) == 3
+
+
+def test_coverage_counts_generic_weapons_and_snapped_callouts(tmp_path, monkeypatch):
+    ctx = context()
+    ctx["rounds"]["1"]["kills"]["0"]["weapon"] = "Weapon"
+    seed(tmp_path / "cache", ctx)
+    monkeypatch.setitem(CALLOUTS, "Toy", CALLOUTS["Toy"] + [callout("In Wall", "X", 20, 20)])
+    assert sp.main(arguments(tmp_path)) == 0
+    text = (tmp_path / "out" / "report.md").read_text(encoding="utf-8")
+    coverage = section(text, "## Coverage", "## Sight note")
+    assert "| generic weapon Weapon | 1 |" in coverage
+    assert "| snapped callouts Toy | 1 |" in coverage
 
 
 def test_db_free_run_and_report_in_fresh_process(tmp_path):

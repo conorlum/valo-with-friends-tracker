@@ -51,9 +51,7 @@ def _label(labels, uuid, slot):
     name = names.get(slot)
     if name is None and slot is not None:
         name = names.get(str(slot))
-    if name is None:
-        return "player ?" if slot is None else f"player {slot}"
-    return name
+    return "player ?" if name is None else name
 
 
 def _is_friend(label):
@@ -157,10 +155,11 @@ def agreement(items, labels):
     computed = {i["key"]: i["computed"] for i in items}
     tally = defaultdict(lambda: [0, 0])
     disagreements = []
-    n = ok = 0
+    n = ok = unmatched = 0
     for lab in labels:
         cls = computed.get(lab["key"])
         if cls is None:
+            unmatched += 1
             continue
         agree = bool(lab.get("agree"))
         n += 1
@@ -170,26 +169,6 @@ def agreement(items, labels):
         if not agree:
             disagreements.append({"key": lab["key"], "computed": cls, "chosen": lab.get("class"),
                                   "note": lab.get("note", "")})
-    return {"overall": ok / n if n else None, "n": n,
+    return {"overall": ok / n if n else None, "n": n, "unmatched": unmatched,
             "by_class": {c: {"n": t[0], "agree": t[1] / t[0]} for c, t in sorted(tally.items())},
             "disagreements": disagreements}
-
-
-def main(argv=None):
-    import argparse
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--items", required=True, help="label_items.json")
-    ap.add_argument("--labels", required=True, help="labels.json exported from the page")
-    args = ap.parse_args(argv)
-    items = json.loads(Path(args.items).read_text(encoding="utf-8"))
-    labels = json.loads(Path(args.labels).read_text(encoding="utf-8"))
-    out = agreement(items, labels)
-    print(f"overall agreement: {out['overall']} over {out['n']} labels")
-    for cls, cell in out["by_class"].items():
-        print(f"  {cls}: {cell['agree']:.2f} (n={cell['n']})")
-    for d in out["disagreements"]:
-        print(f"  DISAGREE {d['key']}: computed {d['computed']}, chosen {d['chosen']}: {d['note']}")
-
-
-if __name__ == "__main__":
-    main()

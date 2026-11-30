@@ -68,7 +68,7 @@ def make(players=None, *, kills=(), util=(), spike=None, deaths=None, t_end=60.0
     data = blob(players, t_end=t_end, t_decided=t_decided, util=list(util), deaths=deaths or {})
     data["kills"] = list(kills)
     if spike is not None:
-        data["player_state"] = {"spike": [{"t": spike, "s": "planted", "slot": 0}]}
+        data["player_state"] = {"spike": [{"t": spike, "s": "planted", "u": 0, "v": 0}]}   # real rows carry no slot
     link = engine.ControlLink(sides={s: v for s, v in sides.items() if s in players})
     return engine.RoundInputs(data, geo, link), data, geo
 
@@ -263,6 +263,15 @@ def test_a_kill_in_the_destination_counts_and_a_fight_before_arrival_does_not():
     move = {"from": "A", "to": "B", "via": [], "depart_t": 41.0, "arrive_t": 43.0}
     got = mv.timing(rnd, data, regions_of(geo), geo, move, None, None)
     assert got["first_fight_after_arrive_s"] == 3.0
+
+
+def test_a_damage_run_already_going_at_arrival_is_a_fight_from_arrival():
+    move = {"from": "A", "to": "B", "via": [], "depart_t": 41.0, "arrive_t": 43.0}
+    rnd, data, geo = timing_round(util=[damage(40.0, 0, 7, t1=46.0)])
+    got = mv.timing(rnd, data, regions_of(geo), geo, move, 38.0, 40.0)
+    assert got["first_fight_after_arrive_s"] == 0.0
+    rnd, data, geo = timing_round(util=[damage(36.0, 0, 7, t1=39.0)])           # over before the arrival
+    assert mv.timing(rnd, data, regions_of(geo), geo, move, 38.0, 40.0)["first_fight_after_arrive_s"] is None
 
 
 def test_no_fight_in_the_destination_is_none():
