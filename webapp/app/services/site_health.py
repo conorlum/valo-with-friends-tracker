@@ -104,6 +104,7 @@ PAGE_ROUTES = {
     "/stats/friends/career": "not_page",
     "/stats/map-control": "not_page",
     "/stats/aim": "not_page",
+    "/stats/ults": "not_page",
     "/util": "page",
 }
 
