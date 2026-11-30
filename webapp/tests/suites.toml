@@ -247,6 +247,14 @@ about = "Post-plant samples, physical spike lines and pure area/player figures o
 tests = ["tests/postplant/*.py"]
 guards = ["app/postplant/**", "app/models/replay_postplant.py", "alembic/versions/0038_replay_round_postplant.py", "app/services/postplant_stats.py", "app/services/postplant_page.py", "app/templates/plants/postplant.html", "app/templates/players/_postplant.html"]
 
+[control-value]
+about = "Map control value: kept ground, round records, the values build, the loop and /control-value."
+tests = ["tests/controlvalue/*.py"]
+guards = ["app/models/control_value.py", "alembic/versions/0039_control_value.py", "app/controlvalue/**",
+          "app/services/control_value_store.py", "app/services/control_value_sweep.py",
+          "app/routers/control_value.py", "app/templates/control_value/*.html", "app/static/js/control_value.js",
+          "scripts/control_value.py"]
+
 [highlights]
 about = "Replay highlights: ladder, clutch lives, kill windows, fight/util swings, DB inputs and routes."
 tests = ["tests/test_highlights_finder.py", "tests/replays/test_highlights_routes.py", "tests/replays/test_highlights_tab.py",

@@ -14,7 +14,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from app.config import settings
 from app.db import get_db
 from app.maintenance import maintenance_middleware
-from app.routers import (accounts, auth, coach, deploy_admin, friends, gap_patterns, matches, players, plants,
+from app.routers import (accounts, auth, coach, control_value, deploy_admin, friends, gap_patterns, matches, players, plants,
                          replay_admin, replay_api, replays, sessions, site_stats, squad, util_page)
 from app.services.auth import get_current_player
 from app.services.site_health_web import SlowPageMiddleware, page_error_handler
@@ -41,8 +41,9 @@ async def lifespan(_app: FastAPI):
     # The per-match state table the match lists read (app/services/replay_match_states.py): on whenever not in demo mode.
     # Missing per-kill Impact splits (app/services/kill_impact_sweep.py): on whenever not in demo mode.
     # The replay-search moment index's fill and rebuild loop (app/services/replay_search_sweep.py): on whenever not in demo mode.
+    # The map control value loop (app/services/control_value_sweep.py); off unless CONTROL_VALUE_AUTO.
     from app.services import (kill_impact_sweep, replay_search_sweep, agent_check, map_pool_refresh, replay_archive_sync, replay_control_remote, replay_match_states,
-                              util_build_remote)
+                              util_build_remote, control_value_sweep)
     # numpy for the map-mask decode every replay freshness check needs (app/services/mask_accel.py): app/replays
     # stays standard library only, so the web app hands it the fast path.
     from app.services import mask_accel
@@ -57,7 +58,7 @@ async def lifespan(_app: FastAPI):
     health_stop = None
     try:
         for service in (replay_control_remote, replay_archive_sync, map_pool_refresh, agent_check, replay_match_states,
-                        util_build_remote, kill_impact_sweep, replay_search_sweep):
+                        util_build_remote, kill_impact_sweep, replay_search_sweep, control_value_sweep):
             stops.append(service.start(SessionLocal))
         # The flush thread writes what the site recorded and applies app/data/site_health_resolved.json (once
         # each); startup itself never waits on the database for it. None in demo mode.
@@ -93,6 +94,7 @@ app.include_router(friends.router)
 app.include_router(matches.router)
 app.include_router(players.router)
 app.include_router(plants.router)
+app.include_router(control_value.router)
 # Replays: every route 404s in demo mode (docs/replay-viewer-plan.md, decision 4).
 app.include_router(replay_admin.router)
 app.include_router(deploy_admin.router)

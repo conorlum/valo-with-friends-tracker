@@ -28,6 +28,7 @@ from app.models.deploy_drain import DeployDrain
 from app.models.upload_token import UploadToken
 from app.models.replay_postplant import ReplayRoundPostplant, PostplantStatsCache
 from app.models.replay_search import ReplayMomentIndex, ReplayMomentIndexState
+from app.models.control_value import ReplayRoundControlValue, ControlValueBuild, ControlValueBuildCells
 from app.models import indexes  # noqa: F401  (attaches indexes kept out of digested model files)
 
 __all__ = [

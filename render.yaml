@@ -69,6 +69,10 @@ services:
       # Daily agent support check. Never set on valomaths, where demo mode disables it.
       - key: AGENT_CHECK_AUTO
         value: "true"
+      # Map control value loop (app/services/control_value_sweep.py). Never set on valomaths; demo mode turns it off
+      # anyway.
+      - key: CONTROL_VALUE_AUTO
+        value: "true"
       # Map control limits (spec 2026-10-14, D5): rounds in flight, and from how many replays. Only while the
       # worker's REPLAY_CONTROL_RUNNER is workflow; a local runner keeps today's 8 rounds from any replays.
       - key: CONTROL_MAX_RUNS
