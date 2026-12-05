@@ -1,6 +1,6 @@
 {
   "upstream": "https://github.com/michel-giehl/ValorantReplayParser.git",
-  "commit": "fbf24b62c5a8b8b7a64df71b4cbaaf0a651ce5b8",
+  "commit": "3e46cfa12c4bb811c1517c462293e08c3e07c186",
   "sdk": {
     "global_json_version": "10.0.301",
     "installed_tested": "10.0.401"
@@ -23,7 +23,8 @@
     "++Ares-Core+release-13.06",
     "++Ares-Core+release-13.08",
     "++Ares-Core+release-13.09",
-    "++Ares-Core+release-13.10"
+    "++Ares-Core+release-13.10",
+    "++Ares-Core+release-13.11"
   ],
-  "notes": "supported_replay_builds: 13.06 from the archive README's recorded game branch for the test replay (PROVISIONAL(D2)); 13.08, 13.09 and 13.10 from the pinned parser's ValorantSeededTransform13_08/13_09/13_10.SupportedReplayVersions (fbf24b6). Schema 9 writes object references as {net_guid, path}; contract.loads_row reads them as the bare GUID."
+  "notes": "supported_replay_builds: 13.06 from the archive README's recorded game branch for the test replay (PROVISIONAL(D2)); 13.08, 13.09, 13.10 and 13.11 from the pinned parser's ValorantSeededTransform13_08/13_09/13_10/13_11.SupportedReplayVersions (3e46cfa). Schema 9 writes object references as {net_guid, path}; contract.loads_row reads them as the bare GUID."
 }
