@@ -25,7 +25,7 @@ import struct
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-PIN_COMMIT = "fbf24b62c5a8b8b7a64df71b4cbaaf0a651ce5b8"
+PIN_COMMIT = "3e46cfa12c4bb811c1517c462293e08c3e07c186"
 BUILD = "++Ares-Core+release-13.06"
 
 
