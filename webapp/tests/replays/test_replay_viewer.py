@@ -1269,7 +1269,10 @@ def test_held_ability_names_come_from_the_held_table_never_the_slot_letter():
           missing: at(row("Wraith", "C", "Unheard"), "Omen"), noTable: at(camera, "Cypher", {}),
           categories: ["spike", "flex", "defuser", "other"].map(cat => at({slot: 1, t: 5, gun: null, cat})),
           snake: at({slot: 1, t: 5, gun: null, cat: "flex", name: "Snake"}),
-          kill_contract: at(row("Sequoia", "X", "ArenaTeleport"), "Iso")
+          kill_contract: at(row("Sequoia", "X", "ArenaTeleport"), "Iso"),
+          // An ability gun named by the shots, capitals and all: Chamber's ult is "Tour De Force" in the kit.
+          tour: at({...camera, code: null, key: null, name: "Tour de Force"}, "Chamber"),
+          deadlock: at(row("Cable", "E", "CableJam"), "Deadlock")
         }));
       });""", tables)
     assert got["gun"] == {"gun": "Vandal", "held": True}
@@ -1288,6 +1291,8 @@ def test_held_ability_names_come_from_the_held_table_never_the_slot_letter():
                                  {"ability": "Defuser", "held": True}, None]
     assert got["snake"] == {"ability": "Snake flex", "held": True}
     assert got["kill_contract"] == {"ability": "Kill Contract", "held": True}
+    assert got["tour"] == {"ability": "Tour De Force", "held": True}
+    assert got["deadlock"] == {"ability": "Barrier Mesh", "held": True}
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")

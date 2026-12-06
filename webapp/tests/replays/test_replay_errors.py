@@ -286,6 +286,18 @@ def test_slow_page_events_are_listed_under_pages(errors, db):
     assert (row["key"], row["count"], row["context"]) == ("/matches/{external_id}", 2, context)
 
 
+def test_held_ability_events_the_table_now_names_are_not_listed(errors, db):
+    # Each stored replay keeps its event until it is condensed again; once the table names everything an event
+    # lists, the card stops showing it (2026-12-06: Chamber's "gun Tour de Force" and Deadlock's items).
+    for key, names in [("a", ["gun Tour de Force"]), ("b", ["Cable C/NetToss", "Cable X/FishingHook"]),
+                       ("c", ["gun Tour de Force", "Wraith C/Unheard"])]:
+        db.add(SiteEvent(kind="held_ability_unnamed", key=key, count=1, error=f"{len(names)} held abilities",
+                         context={"names": names, "replay_id": 1}, first_seen=STAMP, last_seen=STAMP))
+    db.commit()
+    found = kind(errors, db, "held_ability_unnamed")
+    assert [row["key"] for row in found["rows"]] == ["c"]
+
+
 def test_event_rows_are_grouped_sorted_and_read_once(stored_events, db):
     errors = stored_events
     queries = []

@@ -20,7 +20,7 @@ KITS = json.loads((WEBAPP / "app/static/data/abilities.json").read_text(encoding
 AGENTS = json.loads((WEBAPP / "app/static/data/agents.json").read_text(encoding="utf-8"))
 # Agents no archived replay has shown holding an ability yet. Their items reach Site health until a replay with one
 # is harvested (scripts: export it, add its Default__Ability_* names to the fixture and the table) and they leave here.
-AWAITING_A_REPLAY = {"Cable"}   # Deadlock
+AWAITING_A_REPLAY = set()
 
 
 def archetypes():
@@ -90,6 +90,27 @@ def test_the_replay_slot_letter_is_not_the_key():
     assert held_names.lookup("Cashew", "X", "Airstrike") == (True, "Armageddon")
     assert held_names.lookup("Wushu", None, "Passive_Glide") == (True, None)
     assert held_names.lookup("Wraith", "C", "Unheard") == (False, None)
+
+
+def test_an_ability_gun_is_known_whatever_its_capitals_and_shows_the_kit_spelling():
+    # The parser's shots name Chamber's ult "Tour de Force"; the kit table spells it "Tour De Force" (Site health,
+    # 2026-12-06: every Chamber replay since 2026-11-17 reported it unnamed, shown as "Ability").
+    assert held_names.lookup(None, None, "Tour de Force") == (True, "Tour De Force")
+    assert held_names.lookup(None, None, "Overdrive") == (True, "Overdrive")
+    assert held_names.lookup(None, None, "Not A Kit Name") == (False, None)
+    assert held.item_name("Chamber", {"cat": "ability", "code": None, "key": None, "name": "Tour de Force"}) \
+        == "Tour De Force"
+
+
+# Deadlock (code Cable), as Site health reported her held items on 2026-12-06 (eight replays).
+@pytest.mark.parametrize("key,name,expected", [
+    ("C", "NetToss", "GravNet"),
+    ("Q", "SoundSensor", "Sonic Sensor"),
+    ("E", "CableJam", "Barrier Mesh"),
+    ("X", "FishingHook", "Annihilation"),
+])
+def test_deadlock_held_items_are_named(key, name, expected):
+    assert held_names.lookup("Cable", key, name) == (True, expected)
 
 
 def test_the_coach_names_held_and_possessed_items_from_the_tables():
