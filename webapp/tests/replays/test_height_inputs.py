@@ -266,5 +266,6 @@ def test_revision_seven_manifest_keeps_pre_fall_digest(monkeypatch):
     geometry.pop("height_paint", None)  # pins the revision-7 format, not Abyss's later hand paint
     manifest = hi.manifest("Abyss", golden.FIXED_REPLAYS, geometry, golden._must_block_sha_lf())
     # Revision-7 format, with W3's padded Abyss sight, the must-block set
-    # (Haven owner line #7 dropped in R2.1), and card #6's Abyss tags.
-    assert hi.digest(manifest) == "21012e2a474e690d"
+    # (Haven owner line #7 dropped in R2.1), card #6's Abyss tags, and the B Main stairwell wall's can't-walk
+    # paint (2026-12-06, Abyss's walk mask).
+    assert hi.digest(manifest) == "e5643ebb32a6e180"

@@ -7,6 +7,7 @@ import numpy as np
 from scipy import ndimage
 
 from app.control import heights as hc, height_motion as hm
+from app.replays import height_inputs
 
 
 def painted_parents(paint, walk, fine_walk=None) -> set[int]:
@@ -68,6 +69,23 @@ def apply(children: list[dict], paint: dict, coarse_floors_world_dm: dict[int, l
 
     counts = dict.fromkeys(('open', 'ground', 'top', 'unresolved'), 0)
     for brush, mask in paint.items():
+        start_dm = height_inputs.set_brush_dm(brush)
+        if start_dm is not None:
+            # A starting height only fills a cell with no measured floor: measured floors win, so stands in
+            # later replays replace it without anyone removing the paint. `set` and `set_measured` appear
+            # only when this brush is used.
+            for cell in np.flatnonzero(mask):
+                cell = int(cell)
+                if cell not in rows:
+                    continue
+                if snapshot[cell]:
+                    counts['set_measured'] = counts.get('set_measured', 0) + 1
+                    continue
+                rows[cell]['floors_world_dm'] = [[start_dm, 0]]
+                rows[cell]['kind'] = hc.KIND_FILLED
+                rows[cell]['reason'] = None
+                counts['set'] = counts.get('set', 0) + 1
+            continue
         labels, _ = ndimage.label(mask, np.ones((3, 3), bool))
         areas = defaultdict(list)
         for cell in np.flatnonzero(mask):

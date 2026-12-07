@@ -192,6 +192,48 @@ def test_apply_uses_coarse_touching_floor():
     assert counts == {"open": 0, "ground": 2, "top": 0, "unresolved": 0}
 
 
+@pytest.mark.parametrize("brush,dm", [("set:6.0", 60), ("set:-1.5", -15), ("set:0.0", 0), ("set:120.4", 1204),
+                                      ("ground", None), ("set:6", None), ("set:06.0", None), ("set:6.00", None),
+                                      ("set:1000.0", None), ("set:abc", None), ("set: 6.0", None)])
+def test_starting_height_brush_names(brush, dm):
+    assert hi.set_brush_dm(brush) == dm
+
+
+def test_starting_height_brush_loads_and_stays_disjoint(tmp_path, cells):
+    other = np.zeros_like(cells)
+    other[0, 1] = True
+    write_paint(tmp_path, {"maps": {"Toy": {"ground": cg.pack_paint(cells), "set:6.0": cg.pack_paint(other)}}})
+    masks, sha = cg.load_height_paint("Toy", tmp_path)
+    assert sha and set(masks) == {"ground", "set:6.0"}
+    np.testing.assert_array_equal(masks["set:6.0"], other)
+    write_paint(tmp_path, {"maps": {"Toy": {"ground": cg.pack_paint(cells), "set:6.0": cg.pack_paint(cells)}}})
+    with pytest.raises(cg.GeometryError, match="overlap"):
+        cg.load_height_paint("Toy", tmp_path)
+    write_paint(tmp_path, {"maps": {"Toy": {"set:6": cg.pack_paint(cells)}}})
+    with pytest.raises(cg.GeometryError, match="brushes"):
+        cg.load_height_paint("Toy", tmp_path)
+
+
+def test_starting_height_fills_only_cells_without_a_measured_floor():
+    from app.control import height_paint as hp
+    empty, measured, beside = 10*256+10, 10*256+11, 10*256+12
+    rows = [evidence(empty, []), evidence(measured, [72]), evidence(beside, [42])]
+    counts = hp.apply(rows, {"set:6.0": paint_mask((10, 10), (11, 10))}, {})
+    assert rows[0]["floors_world_dm"] == [[60, 0]] and rows[0]["kind"] == hc.KIND_FILLED
+    assert rows[0]["reason"] is None
+    assert rows[1]["floors_world_dm"] == [[72, 3]] and rows[1]["kind"] == hc.KIND_STANDS   # measured wins
+    assert rows[2]["floors_world_dm"] == [[42, 3]]
+    assert counts == {"open": 0, "ground": 0, "top": 0, "unresolved": 0, "set": 1, "set_measured": 1}
+
+
+def test_starting_height_is_no_donor_for_other_brushes():
+    from app.control import height_paint as hp
+    rows = [evidence(10*256+10, []), evidence(10*256+11, [])]
+    counts = hp.apply(rows, {"ground": paint_mask((10, 10)), "set:6.0": paint_mask((11, 10))}, {})
+    assert rows[0]["floors_world_dm"] == [] and rows[1]["floors_world_dm"] == [[60, 0]]
+    assert counts["unresolved"] == 1 and counts["set"] == 1
+
+
 def test_painted_parents_are_walkable():
     from app.control import height_paint as hp
     walk = np.zeros((128, 128), bool)

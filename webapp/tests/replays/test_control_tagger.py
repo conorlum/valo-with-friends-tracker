@@ -616,6 +616,29 @@ def test_height_export_round_trips_and_python_loads_js_packing(height_page, tmp_
         assert np.flatnonzero(masks[kind]).tolist() == expected
 
 
+def test_height_export_keeps_starting_height_brushes_minus_page_paint(tmp_path):
+    source = {"maps": {"Ascent": {"ground": height_cells(12), "set:6.0": height_cells(5, 6, 7)},
+                       "Abyss": {"set:-1.5": height_cells(19)}}}
+    got = run_node("""
+      function run(p) {
+        const edits = {Ascent: T.editsFrom({}, p.maps.Ascent)};
+        const unchanged = T.heightPaintExport({edits, height_paint: p});
+        T.paintHeightCells(edits.Ascent.heightPaints, 'top', [6], 1);
+        const painted = T.heightPaintExport({edits, height_paint: p});
+        T.paintHeightCells(edits.Ascent.heightPaints, 'top', [5, 7], 1);
+        const covered = T.heightPaintExport({edits, height_paint: p});
+        return {unchanged, painted, covered};
+      }
+    """, source)
+    assert got["unchanged"] == source
+    assert got["painted"]["maps"]["Ascent"]["set:6.0"] == height_cells(5, 7)
+    assert got["painted"]["maps"]["Abyss"] == source["maps"]["Abyss"]
+    assert "set:6.0" not in got["covered"]["maps"]["Ascent"]
+    (tmp_path / "height_paint.json").write_text(json.dumps(got["painted"]), encoding="utf-8")
+    masks, _ = cg.load_height_paint("Ascent", tmp_path)
+    assert np.flatnonzero(masks["set:6.0"]).tolist() == [5, 7] and np.flatnonzero(masks["top"]).tolist() == [6]
+
+
 def test_page_height_dab_undo_save_restore_erase_and_feature_replacement(height_page):
     page, data = height_page
     assert "T.paintHeightCells" in page_function(page, "dab")

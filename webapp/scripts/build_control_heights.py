@@ -176,7 +176,9 @@ def write_paint_check(path: Path, geo, png: Path, kills: dict, must: dict, reaso
     """A self-contained review page in map pixels; keep the full kill list out of the stored report."""
     image = base64.b64encode(png.read_bytes()).decode("ascii")
     overlays, legend = [], ['<span style="color:#ffb000">Blocked kill lines</span>']
-    for brush, colour in (("open", "#00e5ff"), ("ground", "#58ee72"), ("top", "#ff68dc")):
+    starts = sorted(b for b in (geo.height_paint or {}) if b.startswith("set:"))
+    for brush, colour in (("open", "#00e5ff"), ("ground", "#58ee72"), ("top", "#ff68dc"),
+                          *((b, "#ffd400") for b in starts)):
         mask = (geo.height_paint or {}).get(brush)
         if mask is None or not mask.any():
             continue

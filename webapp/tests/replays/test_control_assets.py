@@ -103,6 +103,8 @@ def test_ascent_paint_is_exactly_the_traced_cells():
     for route in tags["maps"]["Abyss"]["map_features"]["routes"]:
         if "walking_domain" in route:
             route["walking_domain"] = original_rope_domain(route)
+    # 2026-12-06: Abyss's B Main stairwell wall (can't-walk paint) has its own pins; drop it for these broad pins.
+    tags["maps"]["Abyss"].pop("cant_walk_paint", None)
     # R2.1 clears only Summit's Heaven height step. Its owner-review regression
     # pins that change; restore the original paint for these broad Ascent pins.
     summit = cg.unpack_paint(tags["maps"]["Summit"]["cover_paint"])[::4, ::4].copy()

@@ -3,9 +3,9 @@
   "Abyss": {
    "image_sha": "466a3d18f78c",
    "sight_sha": "c5605b94ff5c",
-   "walk_sha": "d1351c28ac11",
+   "walk_sha": "a99adca877b1",
    "bullet_sha": "9b940421aabd",
-   "walkable_cells": 6607,
+   "walkable_cells": 6587,
    "cell_m": 0.965,
    "tags": 35,
    "see_across_paint": true,
@@ -29,6 +29,7 @@
    "cover_sha": "7f03de5f7496",
    "paints": [
     "cover_paint",
+    "cant_walk_paint",
     "barrier_paint",
     "bullet_paint"
    ]
