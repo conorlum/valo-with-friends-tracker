@@ -15,7 +15,7 @@ from test_replay_worker import get, post, start, stub, vrf_bytes, wait  # noqa: 
 from test_replay_worker_archive import ack_body, send, start_archive  # noqa: E402
 
 from app.replays import condense  # noqa: E402
-from app.replays.contract import waiting_agent_text  # noqa: E402
+from app.replays.contract import is_too_old_text, waiting_agent_text  # noqa: E402
 from app.replays.header import game_build  # noqa: E402
 from replay_worker import archive as arc  # noqa: E402
 from replay_worker import server  # noqa: E402
@@ -149,6 +149,51 @@ def test_a_file_held_past_its_ttl_is_deleted_and_the_job_fails(tmp_path, stub, m
         assert job["status"] == "failed" and "60 days" not in job["error"] and "deleted" in job["error"]
         assert not (disk / "jobs" / job_id / "upload.vrf").exists()
         assert get(base, "/health")[1]["archive"]["held"] == 0
+    finally:
+        httpd.shutdown()
+
+
+OLD = "++Ares-Core+release-11.06"
+
+
+def old_patch_bytes() -> bytes:
+    """A build older than every one the pin lists: no parser update will ever read it."""
+    return vrf_bytes() + b" " + OLD.encode("ascii") + b" "
+
+
+def test_an_upload_older_than_every_supported_build_fails_at_once_and_its_file_goes(tmp_path, stub):  # noqa: F811
+    worker, httpd, base, disk = start_archive(tmp_path, stub)
+    try:
+        body = post(base, old_patch_bytes())[1]
+        assert body["status"] == "failed"
+        job = get(base, f"/jobs/{body['id']}")[1]
+        assert is_too_old_text(job["error"]) and "11.06" in job["error"] and "13.06" in job["error"]
+        assert not (disk / "jobs" / body["id"] / "upload.vrf").exists()
+        assert get(base, "/health")[1]["archive"]["held"] == 0
+    finally:
+        httpd.shutdown()
+
+
+def test_a_held_file_older_than_every_supported_build_is_deleted(tmp_path, stub):  # noqa: F811
+    # Held by an image from before this rule (2026-11-29: nine uploads from 11.06 to 13.02, waiting for a parser
+    # update that never comes); the next sweep deletes it, and a newer unsupported build stays held.
+    disk = tmp_path / "disk"
+    for job_id, build, data in [("old00001", OLD, old_patch_bytes()), ("new00001", NEW, new_patch_bytes())]:
+        folder = disk / "jobs" / job_id
+        folder.mkdir(parents=True)
+        (folder / "upload.vrf").write_bytes(data)
+        arc.write_json(folder / "job.json", {"id": job_id, "kind": "upload", "status": "held",
+                                             "sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
+                                             "created": time.time() - 3600, "game_build": build,
+                                             "error": server.held_reason(build)})
+    worker, httpd, base, _ = start_archive(tmp_path, stub)
+    try:
+        worker._sweep()
+        old = get(base, "/jobs/old00001")[1]
+        assert old["status"] == "failed" and is_too_old_text(old["error"]) and "deleted" in old["error"]
+        assert not (disk / "jobs" / "old00001" / "upload.vrf").exists()
+        assert get(base, "/jobs/new00001")[1]["status"] == "held"
+        assert (disk / "jobs" / "new00001" / "upload.vrf").exists()
     finally:
         httpd.shutdown()
 

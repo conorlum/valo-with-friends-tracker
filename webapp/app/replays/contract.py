@@ -108,6 +108,21 @@ def waiting_agent_text(code: str) -> str:
     return WAITING_AGENT_TEXT.format(code=code)
 
 
+# An upload recorded on a game build older than the oldest one the pinned parser supports: parser updates only add
+# newer builds, so it can never be parsed. The worker fails it (and deletes a file it kept); Site health doesn't
+# list it as a failure for a person.
+TOO_OLD_MARK = "older than the oldest game version the replay parser reads"
+
+
+def too_old_text(version: str, oldest: str, *, deleted: bool) -> str:
+    end = "the kept file was deleted" if deleted else "it can't be parsed"
+    return f"recorded on game version {version}, {TOO_OLD_MARK} ({oldest}): {end}"
+
+
+def is_too_old_text(text: str | None) -> bool:
+    return bool(text) and TOO_OLD_MARK in text
+
+
 def waiting_agent_code(text: str | None) -> str | None:
     if text is None:
         return None

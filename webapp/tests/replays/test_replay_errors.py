@@ -602,6 +602,14 @@ def test_upload_kinds(errors, db, linked, key, kwargs):
     assert row["figures"]["size_bytes"] == 123 and row["figures"]["worker_job_id"] == "synthetic-job"
 
 
+def test_an_upload_too_old_for_the_parser_is_not_a_failure_for_a_person(errors, db):
+    # Nothing anyone can do: no parser update reads a build older than the oldest one supported.
+    upload(db, 1, error=contract.too_old_text("11.06", "13.06", deleted=True))
+    kept = upload(db, 2, error="parse failed")
+    found = kind(errors, db, "upload_failed")
+    assert [row["figures"]["upload_id"] for row in found["rows"]] == [kept.id]
+
+
 def test_agent_holds_are_grouped_by_code_with_all_ids_in_the_query(errors, db):
     newer = upload(db, 3, status="held", error=contract.waiting_agent_text("Paprika"),
                    created_at=STAMP - timedelta(hours=1))
