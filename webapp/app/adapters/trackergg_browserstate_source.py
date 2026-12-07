@@ -312,28 +312,35 @@ def discover_match_ids_paginated(
     page.on("response", on_response)
     try:
         url = ALL_ACTS_HISTORY_URL_TMPL.format(riot_id=riot_id.replace("#", "%23"))
-        page.goto(url, wait_until="load", timeout=60_000)
-        wait_for_owner(page)
-        page.wait_for_timeout(5000)
+        # One render without the match container is not the end of a history: on 2026-12-06 the owner's public
+        # profile, first on the roster, came back without it once, and the same discovery a few hours later found
+        # every match. So a load without it is reloaded once before it counts as NO_HISTORY.
+        for attempt in range(2):
+            page.goto(url, wait_until="load", timeout=60_000)
+            wait_for_owner(page)
+            page.wait_for_timeout(5000)
 
-        state = page.evaluate("() => window.__INITIAL_STATE__ ?? null")
-        if state is None:
-            return DiscoveryResult(
-                riot_id=riot_id,
-                requested=count,
-                status=DiscoveryStatus.INCOMPLETE,
-                reason="window.__INITIAL_STATE__ missing on history page",
-            )
-        _raise_if_private(state, riot_id)
+            state = page.evaluate("() => window.__INITIAL_STATE__ ?? null")
+            if state is None:
+                return DiscoveryResult(
+                    riot_id=riot_id,
+                    requested=count,
+                    status=DiscoveryStatus.INCOMPLETE,
+                    reason="window.__INITIAL_STATE__ missing on history page",
+                )
+            _raise_if_private(state, riot_id)
 
-        containers = state.get("stats", {}).get("standardProfileMatches") or []
+            containers = state.get("stats", {}).get("standardProfileMatches") or []
+            if containers:
+                break
+            captured.clear()
         if not containers:
             return DiscoveryResult(
                 riot_id=riot_id,
                 requested=count,
                 status=DiscoveryStatus.NO_HISTORY,
-                reason="no match container on the All-Acts history page",
-                pages_fetched=1,
+                reason="no match container on the All-Acts history page, after a reload",
+                pages_fetched=2,
             )
 
         first_page = containers[0]
