@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 from pathlib import Path
 from dataclasses import dataclass
 
@@ -78,6 +79,18 @@ def must_block_sha(path: Path | None = None, *, key: str | None = None) -> str |
         return None
 
 
+HEIGHT_BRUSHES = ("open", "ground", "top")
+# A starting-height brush, "set:<metres, one decimal>" (e.g. "set:6.0"): a painted cell with no measured floor
+# gets that floor; a measured floor wins, so later replays replace it (app/control/height_paint.py).
+_SET_BRUSH = re.compile(r"set:(-?(?:0|[1-9]\d{0,2})\.\d)")
+
+
+def set_brush_dm(brush: str) -> int | None:
+    """A starting-height brush's floor in world decimetres (the build's floor units); None for any other key."""
+    match = _SET_BRUSH.fullmatch(brush)
+    return None if match is None else int(round(float(match.group(1)) * 10))
+
+
 def height_paint_entry(map_name: str, path: Path | None = None) -> tuple[dict | None, str | None]:
     """Strict fine-cell brush bytes and canonical entry hash; no paint gives (None, None).
 
@@ -94,7 +107,8 @@ def height_paint_entry(map_name: str, path: Path | None = None) -> tuple[dict | 
         raise ValueError("height paint must be an object containing a maps object")
     selected = (None, None)
     for name, entry in document["maps"].items():
-        if not isinstance(entry, dict) or set(entry) - {"open", "ground", "top"}:
+        if not isinstance(entry, dict) or any(brush not in HEIGHT_BRUSHES and set_brush_dm(brush) is None
+                                              for brush in entry):
             raise ValueError(f"invalid height paint brushes for {name}")
         masks = {}
         occupied = 0

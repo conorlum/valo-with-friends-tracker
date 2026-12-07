@@ -5,13 +5,13 @@
   "Abyss": {
    "callouts_sha256": "79d785f87833e8096730e608a6daf2d589d71b8cb3fc7b3a021416648ae44c23",
    "choke_asset_hash": "52137509cc9e968e",
-   "control_fingerprint": "c8b4f32d7b7200d2",
+   "control_fingerprint": "6f285b46de5f3c88",
    "current_geometry": {
     "feature_key": {
      "compiler_version": 19,
      "height_digest": "flat",
      "map_name": "Abyss",
-     "tags_digest": "421e31e69007b98bfe72a600cf97d8c329e60649371670d08b9b66876c2a4333"
+     "tags_digest": "2333acd6a1193fa184bb11b2d24673c21d71e0593f3103d28bcba337d2af2822"
     },
     "geometry": {
      "barrier": "06d022399053",
@@ -20,28 +20,28 @@
      "scale": 8.1e-05,
      "sight": "c5605b94ff5c",
      "specials": [],
-     "walk": "d1351c28ac11"
+     "walk": "a99adca877b1"
     },
     "state": "ready"
    },
    "engine_key": "92f7de8ca1f73838",
-   "gap_fingerprint": "39952a52b2f6d260",
+   "gap_fingerprint": "e29feaeef8e4a453",
    "geometry_inputs": {
     "barrier": "06d022399053",
     "cover": "7f03de5f7496",
     "scale": 8.1e-05,
     "sight": "c5605b94ff5c",
     "specials": [],
-    "walk": "d1351c28ac11"
+    "walk": "a99adca877b1"
    },
    "height_geometry_identity": {
     "cover": "7f03de5f7496",
-    "height_paint": "79bd771f7ff2",
+    "height_paint": "9a6ecc2c6f42",
     "scale": 8.1e-05,
     "sight": "c5605b94ff5c",
-    "walk": "d1351c28ac11"
+    "walk": "a99adca877b1"
    },
-   "height_manifest_digest": "062f8aa7ce24d5e1",
+   "height_manifest_digest": "4ef95e418a14a561",
    "map_layer_sha256": "d8638db65227a2756f0a94ede59a8c5284822bbef400dc2bc85b8c0e8014e6e4"
   },
   "Ascent": {

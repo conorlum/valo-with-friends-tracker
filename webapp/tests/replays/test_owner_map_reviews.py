@@ -162,6 +162,8 @@ def test_unreviewed_fields_are_preserved(name):
         for route in entry["map_features"]["routes"]:
             if route["id"] in ROPE_BASE_SHA256:
                 route["walking_domain"] = original_rope_domain(route)
+        # 2026-12-06: the owner-reviewed B Main stairwell wall (can't-walk paint) is new; retain the original pin.
+        entry.pop("cant_walk_paint", None)
     assert digest({k: v for k, v in entry.items() if k not in MUTABLE}) == BASE_PRESERVED[name]
 
 

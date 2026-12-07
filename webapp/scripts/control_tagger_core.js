@@ -106,6 +106,18 @@
         var packed = paints && paints[kind] ? packPaint(paints[kind]) : null;
         if (packed) entry[kind] = packed;
       });
+      // Starting-height brushes ("set:6.0") are written by hand, not on this page: carry them over,
+      // minus any cell a page brush now paints (brushes stay disjoint).
+      Object.keys(original[name] || {}).forEach(function (kind) {
+        if (!/^set:/.test(kind)) return;
+        var cells = unpackPaint(original[name][kind]);
+        HEIGHT_PAINTS.forEach(function (other) {
+          var painted = paints && paints[other];
+          if (painted) for (var i = 0; i < cells.length; i++) if (painted[i]) cells[i] = 0;
+        });
+        var packed = packPaint(cells);
+        if (packed) entry[kind] = packed;
+      });
       if (Object.keys(entry).length) out.maps[name] = entry;
     });
     return out;

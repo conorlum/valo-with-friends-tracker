@@ -344,7 +344,8 @@ def refine(build, geo, found, walks, round_match, direct_floors, reasons, previo
         coarse_floors = {parent: [int(z) + asset.origin_z for z in row if z >= 0]
                          for parent, row in enumerate(asset.floors.reshape(BASE, -1))}
         counts = height_paint.apply(evidence['children'], geo.height_paint, coarse_floors, walk=fine_walk)
-        build.report['painted'] = {brush: counts[brush] for brush in ('open', 'ground', 'top')}
+        build.report['painted'] = {brush: counts[brush] for brush in ('open', 'ground', 'top', 'set', 'set_measured')
+                                   if brush in counts}
         build.report['paint_unresolved'] = counts['unresolved']
     ids = sorted(c for p in history['parents'] for c in hr._child_ids(p))
     asset.fine_cells = np.asarray(ids, np.int32)

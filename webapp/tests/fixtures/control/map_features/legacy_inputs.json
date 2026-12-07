@@ -13,14 +13,14 @@
  },
  "maps": {
   "Abyss": {
-   "fingerprint": "3c001673286c2b87",
+   "fingerprint": "9596ffc0b111fa51",
    "geometry_inputs": {
     "barrier": "06d022399053",
     "cover": "7f03de5f7496",
     "scale": 8.1e-05,
     "sight": "c5605b94ff5c",
     "specials": [],
-    "walk": "d1351c28ac11"
+    "walk": "a99adca877b1"
    }
   },
   "Ascent": {

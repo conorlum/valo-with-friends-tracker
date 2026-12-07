@@ -43,7 +43,8 @@ def test_without_jump_the_previous_legacy_fingerprints_are_unchanged(monkeypatch
     # W3: re-record maps whose masks gained thin-wall padding or Haven review; keep revision 9,
     # jump sight off and the old utility radius so this still protects the earlier engine contract.
     # Card #6: regenerate only the 11 reviewed maps whose tags and masks changed;
-    # Haven and Icebox retain their previous fingerprints.
+    # Haven and Icebox retain their previous fingerprints. 2026-12-06: Abyss re-recorded for its new
+    # B Main stairwell wall (can't-walk paint).
     monkeypatch.setattr(control_format, "CONTROL_REVISION", 9)
     # W11's radius and revision 28's info figures enter the file hash too. Restore the
     # earlier numeric inputs, using the same figure set as _without_the_info_figures.
@@ -54,7 +55,7 @@ def test_without_jump_the_previous_legacy_fingerprints_are_unchanged(monkeypatch
     old_path.write_text(json.dumps(old_utility), encoding="utf-8")
     monkeypatch.setattr(control_format, "UTILITY_FILE", old_path)
     assert {name: row["fingerprint"] for name, row in map_feature_legacy.snapshot()["maps"].items()} == {
-        "Abyss": "de003e64887e1ba7", "Ascent": "a43966d979d739f9", "Bind": "f9cf07f40fcdf55c",
+        "Abyss": "77f1e2d1f3395a63", "Ascent": "a43966d979d739f9", "Bind": "f9cf07f40fcdf55c",
         "Breeze": "f7f37cce2decdc34", "Corrode": "b46ca8be56b8efc2", "Fracture": "ed807ab3f2dc1d08",
         "Haven": "0ea64d7bad658d77", "Icebox": "a658cd07a960f0f4", "Lotus": "abc2c77ad35f794b",
         "Pearl": "50f44d592c34a680", "Split": "54e642afe84ffa72", "Summit": "9588ef6b75224488",
