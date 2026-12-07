@@ -69,12 +69,36 @@ def kit_names() -> frozenset:
     return frozenset(name for kit in kits.values() for name in kit)
 
 
+@lru_cache(maxsize=1)
+def _kit_spelling() -> dict:
+    return {name.casefold(): name for name in kit_names()}
+
+
+def all_named(labels) -> bool:
+    """True when the table names every label of a `held_ability_unnamed` event (condense's `held_unnamed`:
+    "gun <name>" for an ability gun, "<code> <key>/<name>" for the rest); False for none or an unreadable one."""
+    if not labels:
+        return False
+    for label in labels:
+        head, _, rest = str(label).partition(" ")
+        if head == "gun":
+            known = lookup(None, None, rest)[0]
+        else:
+            key, slash, name = rest.partition("/")
+            known = bool(slash) and lookup(head, key or None, name)[0]
+        if not known:
+            return False
+    return True
+
+
 def lookup(code: str | None, key: str | None, name: str | None) -> tuple[bool, str | None]:
     """(known, kit name): known is False when the table has no entry; the name is None for a known non-ability.
-    A row with no code is an ability gun named by the gun table or this match's shots (Neon's Overdrive): its name
-    is already the display name, known when it is a kit name."""
+    A row with no code is an ability gun named by the gun table or this match's shots (Neon's Overdrive): known when
+    it is a kit name whatever its capitals, and shown in the kit's spelling (the shots say "Tour de Force", the kit
+    "Tour De Force")."""
     if code is None:
-        return (True, name) if name in kit_names() else (False, None)
+        kit = _kit_spelling().get((name or "").casefold())
+        return (True, kit) if kit is not None else (False, None)
     kit = table().get(code or "")
     if kit is None or entry(key, name) not in kit:
         return False, None

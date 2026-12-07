@@ -1760,8 +1760,13 @@
   // the name. Null for a known item that is no ability (a passive). An item missing from the table shows as
   // "Ability": that is a bug, reported to Site health as held_ability_unnamed when the replay is stored.
   function heldAbilityLabel(hold, agent, table, heldTable) {
-    // No code: an ability gun already named for display (Neon's Overdrive), kept when it is the agent's kit name.
-    if (!hold.code) return abilitySlots(table, agent).some(function (k) { return k.name === hold.name; }) ? hold.name : "Ability";
+    // No code: an ability gun named by the shots (Neon's Overdrive), shown in the kit's spelling when it is the
+    // agent's kit name whatever its capitals (the shots say "Tour de Force", Chamber's kit "Tour De Force").
+    if (!hold.code) {
+      var wanted = String(hold.name || "").toLowerCase();
+      var kitName = abilitySlots(table, agent).filter(function (k) { return k.name.toLowerCase() === wanted; })[0];
+      return kitName ? kitName.name : "Ability";
+    }
     var kit = (heldTable || {})[hold.code], key = (hold.key || "") + "/" + (hold.name || "");
     if (kit && Object.prototype.hasOwnProperty.call(kit, key)) return kit[key];
     return "Ability";

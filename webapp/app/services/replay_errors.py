@@ -23,7 +23,7 @@ from sqlalchemy import select
 from app.config import settings
 from app.models.replay_postplant import ReplayRoundPostplant
 from app.models.site_events import SiteEvent
-from app.replays import contract, control_format as cf
+from app.replays import contract, control_format as cf, held_names
 from app.models.replay import (Replay, ReplayPlayer, ReplayRoundControl, ReplayRoundGapRun, ReplayRoundMoments,
                                ReplayRoundUtil, ReplayUpload, UtilModel)
 from app.services import control_heights, replay_progress, site_health
@@ -648,6 +648,10 @@ def collect(db, live=None, *, stale: Counter | None = None, notes: dict | None =
         # a warm_vanished identity can show twice: the live row (this worker process's count) and the stored
         # history (every process, with first and last seen)
         if kind in EVENT_KINDS and kind not in LIVE_KINDS and kind in rows:
+            # A replay keeps its held_ability_unnamed event until it is condensed again: one whose names the kit
+            # table now has all is fixed, and not listed.
+            if kind == site_health.HELD_KIND and held_names.all_named((context or {}).get("names")):
+                continue
             rows[kind].append(_event_row(kind=kind, key=key, count=count, first_seen=first_seen,
                                          last_seen=last_seen, error=error, context=context))
     if "loop_quiet" in rows:

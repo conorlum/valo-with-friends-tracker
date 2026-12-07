@@ -22,6 +22,12 @@
     "Q/Flash": "Flashpoint",
     "X/Shockwave": "Rolling Thunder"
   },
+  "Cable": {
+    "C/NetToss": "GravNet",
+    "E/CableJam": "Barrier Mesh",
+    "Q/SoundSensor": "Sonic Sensor",
+    "X/FishingHook": "Annihilation"
+  },
   "Cashew": {
     "C/Spider_Abilities_SelfDestruct": "Stealth Drone",
     "C/Spider_LockOn": "Stealth Drone",
