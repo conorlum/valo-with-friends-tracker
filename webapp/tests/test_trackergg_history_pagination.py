@@ -72,10 +72,12 @@ class FakePage:
     """
 
     def __init__(self, pages, *, private=False, no_container=False,
-                 fire_xhr=True, drop_control_after=None):
+                 fire_xhr=True, drop_control_after=None, no_container_loads=0):
         self.pages = pages
         self.private = private
         self.no_container = no_container
+        self.no_container_loads = no_container_loads   # loads that render without the match container
+        self.loads = 0
         self.fire_xhr = fire_xhr
         self.drop_control_after = drop_control_after
         self.cursor = 0          # index of the last page delivered
@@ -95,12 +97,13 @@ class FakePage:
 
     def goto(self, url, **kwargs):
         self.url = url
+        self.loads += 1
 
     def wait_for_timeout(self, ms):
         self.waits.append(ms)
 
     def evaluate(self, script):
-        if self.no_container:
+        if self.no_container or self.loads <= self.no_container_loads:
             return {"stats": {"standardProfileMatches": [], "standardProfiles": []}}
         profiles = [{"errors": [{"code": "CollectorResultStatus::Private"}]}] if self.private else []
         return {
@@ -297,6 +300,19 @@ def test_missing_match_container_reports_no_history():
 
     assert result.status is DiscoveryStatus.NO_HISTORY
     assert result.reached == 0
+    assert page.loads == 2 and "after a reload" in result.reason
+
+
+def test_a_load_without_the_match_container_is_reloaded_before_no_history():
+    """2026-12-06: the owner's public profile, first on the roster, read once as NO_HISTORY ("no match container");
+    the same discovery a few hours later found every match. One empty render is not the end of a history."""
+    page = FakePage([_payload(_page_ids(0)[:5], next_cursor=None)], no_container_loads=1)
+
+    result = discover_match_ids_paginated(page, "NPrightdolphin#NA1", 5)
+
+    assert page.loads == 2
+    assert result.status is DiscoveryStatus.COMPLETE
+    assert result.reached == 5
 
 
 def test_private_profile_is_its_own_status():
