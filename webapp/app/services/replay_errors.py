@@ -564,7 +564,7 @@ def collect(db, live=None, *, stale: Counter | None = None, notes: dict | None =
         superseded = (upload.source_sha256 is not None and upload.source_sha256 in latest_stored
                       and latest_stored[upload.source_sha256] > _utc(upload.created_at))
         retired = str(UUID(str(upload.id))) in retired_upload_ids()
-        if upload.status == "failed" and not superseded and not retired:
+        if upload.status == "failed" and not superseded and not retired and not contract.is_too_old_text(upload.error):
             kinds.append("upload_failed")
         if upload.status == "held":
             code = contract.waiting_agent_code(upload.error)

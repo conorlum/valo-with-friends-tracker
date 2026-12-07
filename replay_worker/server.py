@@ -210,7 +210,7 @@ from app.critutil import build_digest  # noqa: E402 - standard library only; nev
 from app.replays import condense  # noqa: E402
 from app.replays.condense import condense_export_dir  # noqa: E402
 from app.replays.contract import (  # noqa: E402
-    ContractError, UnknownAgent, current_recipe, load_pin, waiting_agent_text)
+    ContractError, UnknownAgent, current_recipe, load_pin, too_old_text, waiting_agent_text)
 from app.replays.header import game_build  # noqa: E402
 
 try:  # run as `python -m replay_worker.server` (the container) or imported by the tests
@@ -254,6 +254,24 @@ UNSUPPORTED_PATCH_SIGNATURE = "may not be supported yet"
 def _version(build: str) -> str:
     """"++Ares-Core+release-13.08" as people say it: "13.08"."""
     return build.rsplit("release-", 1)[-1]
+
+
+def _version_key(build: str | None) -> tuple[int, ...] | None:
+    """"++Ares-Core+release-13.08" -> (13, 8); None for a build that doesn't read as a release number."""
+    match = re.search(r"release-(\d+(?:\.\d+)*)$", build or "")
+    return tuple(int(part) for part in match.group(1).split(".")) if match else None
+
+
+def oldest_supported(supported) -> str | None:
+    """The oldest build the pin lists, as a build string; None when none reads as a release number."""
+    keyed = [(key, build) for build in supported or () if (key := _version_key(build)) is not None]
+    return min(keyed)[1] if keyed else None
+
+
+def too_old(build: str | None, supported) -> bool:
+    """A build older than every one the pin lists: parser updates only add newer builds, so it never parses."""
+    key, oldest = _version_key(build), oldest_supported(supported)
+    return key is not None and oldest is not None and key < _version_key(oldest)
 
 
 def held_reason(build: str) -> str:
@@ -815,6 +833,16 @@ class Worker:
         """Keeps an upload the parser can't read yet (archive on, under the cap), else fails it without a parse."""
         version = _version(job.game_build)
         held = False
+        if too_old(job.game_build, self.supported_builds):
+            job.status, job.finished = "failed", time.time()
+            job.error = too_old_text(version, _version(oldest_supported(self.supported_builds)), deleted=False)
+            if self.archive is None:
+                shutil.rmtree(job.folder, ignore_errors=True)
+            else:
+                (job.folder / "upload.vrf").unlink(missing_ok=True)
+            self._save(job)
+            _log(f"job {job.id} failed: {job.game_build} is older than every build the pinned parser supports")
+            return
         if self.archive is not None:
             # Shares this budget check-and-reserve with a parser-refusal hold (below): both decide and (for this
             # one) become visible to that sum together, under one lock, so neither overcounts the other's room.
@@ -1506,8 +1534,20 @@ class Worker:
             self.archive.sweep()
             with self.lock:
                 expired = [j for j in self.jobs.values() if j.status == "held" and j.created < time.time() - HELD_TTL_S]
-                for job in expired:
+                # Held for a build older than every supported one (by an image before this rule): never parseable.
+                hopeless = [j for j in self.jobs.values() if j.status == "held" and j not in expired
+                            and j.waiting_agent is None and j.parser_pin is None
+                            and too_old(j.game_build, self.supported_builds)]
+                for job in expired + hopeless:
                     job.status = "expiring"                 # claimed: _release_held skips it
+            oldest = _version(oldest_supported(self.supported_builds) or "")
+            for job in hopeless:
+                self._save(job)
+                (job.folder / "upload.vrf").unlink(missing_ok=True)
+                job.status, job.finished = "failed", time.time()
+                job.error = too_old_text(_version(job.game_build), oldest, deleted=True)
+                self._save(job)
+                _log(f"job {job.id} held for {job.game_build}, older than every supported build; its file is deleted")
             for job in expired:
                 self._save(job)
                 (job.folder / "upload.vrf").unlink(missing_ok=True)
