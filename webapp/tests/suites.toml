@@ -469,7 +469,7 @@ guards = ["scripts/spacing*.py", "scripts/spacing_regions.json",
 [test-harness]
 about = "The test machinery: lane selection and required prerequisites, the Postgres guard, the architecture and golden checks, this catalog."
 tests = [
-  "tests/test_test_lanes.py", "tests/test_postgres_test_guard.py", "tests/test_architecture_guard.py",
+  "tests/test_test_lanes.py", "tests/test_local_postgres.py", "tests/test_postgres_test_guard.py", "tests/test_architecture_guard.py",
   "tests/test_golden_contract.py", "tests/test_test_catalog.py",
 ]
 guards = [

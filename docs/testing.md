@@ -29,15 +29,32 @@ python -m pytest -n 2 -m 'slow and not postgres and not browser and not corpus' 
 python -m playwright install chromium --only-shell
 python -m pytest tests/browser -n 0 -m browser --require-browser --require-fixtures -ra
 
-# PostgreSQL: explicitly supply a disposable *_test URL first
+# PostgreSQL: starts its own empty server (see "A new computer" below)
 python -m pytest -n 0 -m 'postgres and not corpus and not slow' --require-postgres -ra
 ```
+
+### A new computer: Postgres for the tests
+
+The PostgreSQL tests need the Postgres 18 server program. It is not in the repo and needs no Docker, installer,
+service or administrator rights. On Windows, once per computer, from `webapp/`:
+
+```sh
+python scripts/local_postgres.py install   # downloads 338 MB, checks its fingerprint, unpacks about 150 MB
+python scripts/local_postgres.py check     # starts it once and stops it
+```
+
+It goes to `~/.claude/build-kit/tools/postgres-18.2` (set `VALO_TEST_POSTGRES_HOME` for another folder; to remove
+it, delete the folder). After that the PostgreSQL lane starts a new, empty server on a free local port, and stops
+it and deletes its data at the end. If the server is not installed, the lane stops and prints the install command.
+`python scripts/local_postgres.py run <command>` runs anything else against such a server.
+On Linux or a Mac, start any Postgres 18 and set `VALO_TEST_DATABASE_URL`; CI does that with a service.
+Windows sorts text by the C locale here and CI by the Linux image's own, so a test about sort order needs CI's word.
 
 `.github/workflows/tests.yml` runs all four lanes for every pull request and main
 push, and uploads JUnit results. The existing production worker-image review remains
 separate; its path filters now cover its shared runtime, configuration, and fixture inputs.
 The default local command excludes `slow`, `browser`, and `corpus`; PostgreSQL tests
-may skip locally without an explicit test URL. Use the lane commands for acceptance.
+skip there unless a test URL is set. Use the lane commands for acceptance.
 
 ### Suites: what to run for a change
 
