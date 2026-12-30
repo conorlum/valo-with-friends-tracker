@@ -23,11 +23,19 @@ def child(pytester, monkeypatch):
     return pytester
 
 
-def test_required_postgres_missing_is_a_configuration_failure(child):
+def test_lanes__required_postgres_missing_stops_the_run_and_says_how_to_install(child, monkeypatch, tmp_path):
+    monkeypatch.setenv('VALO_TEST_POSTGRES_HOME', str(tmp_path/'none'))
     child.makepyfile('def test_ok(): assert True')
     result = child.runpytest_subprocess('-o', 'addopts=', '--require-postgres')
     assert result.ret == pytest.ExitCode.USAGE_ERROR
-    result.stderr.fnmatch_lines(['*VALO_TEST_DATABASE_URL is required*'])
+    result.stderr.fnmatch_lines(['*local_postgres.py install*', '*set VALO_TEST_DATABASE_URL*'])
+
+
+def test_lanes__listing_the_postgres_tests_needs_no_server(child, monkeypatch, tmp_path):
+    monkeypatch.setenv('VALO_TEST_POSTGRES_HOME', str(tmp_path/'none'))
+    child.makepyfile('def test_ok(): assert True')
+    result = child.runpytest_subprocess('-o', 'addopts=', '--require-postgres', '--collect-only', '-q')
+    assert result.ret == pytest.ExitCode.OK
 
 
 def test_missing_required_node_fails(child):

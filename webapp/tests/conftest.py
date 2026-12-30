@@ -39,6 +39,24 @@ def _pin(cores: list[int]) -> None:
         os.sched_setaffinity(0, cores)
 
 
+def _start_local_postgres(config):
+    """Without VALO_TEST_DATABASE_URL the PostgreSQL lane starts its own empty server and stops it at the end."""
+    if config.getoption('numprocesses', default=0):
+        raise pytest.UsageError('The PostgreSQL lane requires -n 0')
+    from scripts import local_postgres
+    server = local_postgres.server()
+    try:
+        url = server.__enter__()
+    except local_postgres.PostgresError as error:
+        raise pytest.UsageError(f'{error}\nOr set VALO_TEST_DATABASE_URL to a disposable *_test database.')
+
+    def stop():
+        os.environ.pop('VALO_TEST_DATABASE_URL', None)
+        server.__exit__(None, None, None)
+    os.environ['VALO_TEST_DATABASE_URL'] = url
+    config.add_cleanup(stop)
+
+
 def pytest_configure(config):
     if os.environ.get('VALO_TEST_DATABASE_URL') and config.getoption('numprocesses', default=0):
         raise pytest.UsageError('A shared VALO_TEST_DATABASE_URL requires -n 0; its tests delete and rename shared tables')
@@ -46,8 +64,8 @@ def pytest_configure(config):
         if config.getoption(option) and shutil.which(executable) is None:
             raise pytest.UsageError(f'{executable} is required for this lane')
     if config.getoption('require_postgres'):
-        if not os.environ.get('VALO_TEST_DATABASE_URL'):
-            raise pytest.UsageError('VALO_TEST_DATABASE_URL is required for the PostgreSQL lane')
+        if not os.environ.get('VALO_TEST_DATABASE_URL') and not config.option.collectonly:
+            _start_local_postgres(config)
     if config.getoption('require_fixtures'):
         for mode in ('swiftplay', 'competitive'):
             for name in ('events.ndjson', 'movement.ndjson', 'manifest.json'):

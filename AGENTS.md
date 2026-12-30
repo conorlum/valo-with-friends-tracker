@@ -236,7 +236,9 @@ See `docs/testing.md` for prerequisites, required CI lanes, and the coverage-aud
 | Browser journeys | `tests/browser -n 0 -m browser --require-browser --require-fixtures` |
 | Slow geometry/reference | `-n 2 -m "slow and not postgres and not browser and not corpus" --require-node --require-fixtures` |
 
-PostgreSQL is opt-in through `VALO_TEST_DATABASE_URL` only. Use a disposable local `*_test` database and a role
+The PostgreSQL lane needs no Docker: with `--require-postgres` it starts its own empty Postgres 18 and stops it at the
+end. Once per computer, from `webapp`: `python scripts/local_postgres.py install` (a 338 MB download, kept outside the
+repo). Set `VALO_TEST_DATABASE_URL` only to use another server (CI does): a disposable `*_test` database and a role
 allowed to create scratch databases. The required lane gives each legacy case its own Alembic-migrated database,
 installs the release gate only for gate/release tests, and drops only the scratch databases it created.
 It runs serially: a shared PostgreSQL URL with xdist workers is refused. Never use the friends/demo DB or a
